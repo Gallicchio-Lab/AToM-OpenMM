@@ -26,6 +26,7 @@ ABFE tutorials estimate the binding free energy of one ligand or molecular partn
 RBFE tutorials estimate free energy differences between related ligands, guests, peptides, or molecular variants. For current local workflows, start with CDK2 for small-molecule ligand pairs and the TIAM1 protein-peptide example for mutation-like peptide variants.
 
 - [RBFE CDK2 inhibitors](https://github.com/Gallicchio-Lab/AToM-OpenMM/tree/master/examples/RBFE/cdk2): relative binding free energies for CDK2 inhibitors using the newer YAML workflow and generated ligand alignment atoms.
+- [Frame-based RBFE JNK1 inhibitors](https://github.com/Gallicchio-Lab/AToM-OpenMM/tree/master/examples/RBFE/atf-jnk1): frame-based alchemical transfer (ATF) relative binding free energy between congeneric JNK1 inhibitors with multiple simultaneous R-group transformations.
 - [Protein-peptide RBFE TIAM1 variants](https://github.com/Gallicchio-Lab/AToM-OpenMM/tree/master/examples/RBFE/protein-peptide/tiam1): relative binding free energies for Syndecan-1-derived peptide variants binding to the TIAM1 PDZ domain.
 - [RBFE TEMOA G1-G4](https://github.com/Gallicchio-Lab/AToM-OpenMM/tree/master/examples/RBFE/temoa-g1-g4): relative binding free energy between the G1 and G4 guests to the TEMOA host.
 - [RBFE ER alpha ligands](https://github.com/Gallicchio-Lab/AToM-OpenMM/tree/master/examples/RBFE/eralpha): relative binding free energies for ligands binding to the ER alpha protein receptor.

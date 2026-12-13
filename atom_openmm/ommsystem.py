@@ -995,14 +995,12 @@ class OMMSystemRBFE(OMMSystem):
                 self.atmforce.setParticleTransformation(lig2_common_atoms[i], ParticleOffsetDisplacement(lig1_common_atoms[i], lig2_common_atoms[i]))
             for vl, rl2, rl1 in zip(lig1_var_groups, lig2_ref_atoms, lig1_ref_atoms):
                 for atom_idx in vl:
-                    print("LIG1:", atom_idx, rl2[0], rl2[1], rl2[2], rl1[0], rl1[1], rl1[2])
                     self.atmforce.setParticleTransformation(
                         atom_idx,
                         ParticleFrameDisplacement(rl2[0], rl2[1], rl2[2], rl1[0], rl1[1], rl1[2]),
                     )
             for vl, rl1, rl2 in zip(lig2_var_groups, lig1_ref_atoms, lig2_ref_atoms):
                 for atom_idx in vl:
-                    print("LIG2:", atom_idx, rl1[0], rl1[1], rl1[2], rl2[0], rl2[1], rl2[2])
                     self.atmforce.setParticleTransformation(
                         atom_idx,
                         ParticleFrameDisplacement(rl1[0], rl1[1], rl1[2], rl2[0], rl2[1], rl2[2]),

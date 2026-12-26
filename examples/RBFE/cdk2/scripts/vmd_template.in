@@ -27,3 +27,201 @@ for {set i 0} {$i < [molinfo top get numframes]} {incr i} {
   set sel [atomselect top "resname L2" frame $i ]
   $sel moveby $offset
 }
+
+# --- Read (step, time_ps) directly from XTC frame headers (no stride assumption) ---
+proc read_xtc_steps_times {xtc_path} {
+    set fp [open $xtc_path rb]
+    fconfigure $fp -translation binary
+    set frames {}
+    while {1} {
+        set hdr [read $fp 56]
+        if {[string length $hdr] < 56} { break }
+        binary scan $hdr IIIR@52I magic natoms step time_ps lsize
+        if {$magic != 1995} {
+            close $fp
+            error "Invalid XTC magic ($magic) in $xtc_path"
+        }
+        lappend frames [list $step $time_ps]
+        if {$lsize <= 9} {
+            seek $fp [expr {$lsize * 12}] current
+        } else {
+            set hdr2 [read $fp 36]
+            if {[string length $hdr2] < 36} { break }
+            binary scan $hdr2 @32I nbytes
+            set padded [expr {(($nbytes + 3) / 4) * 4}]
+            seek $fp $padded current
+        }
+    }
+    close $fp
+    return $frames
+}
+
+# --- Pair all loaded .xtc frames to their .csv rows by exact mdsteps ---
+proc setup_stateid_display {{molid top}} {
+    global vmd_frame atm_frame_labels atm_hud_mol atm_hud_gids atm_last_frame
+
+    if {$molid eq "top"} { set molid [molinfo top] }
+
+    set files [lindex [molinfo $molid get filename] 0]
+    set types [lindex [molinfo $molid get filetype] 0]
+    set atm_frame_labels {}
+
+    foreach fn $files ft $types {
+        if {$ft eq "pdb" || $ft eq "gro"} {
+            lappend atm_frame_labels [list [format "init (%s)" [file tail $fn]]]
+        } elseif {$ft eq "xtc"} {
+            set csvfile "[file rootname $fn].csv"
+            set rep [file tail [file dirname [file normalize $fn]]]
+            set xtc_frames [read_xtc_steps_times $fn]
+
+            if {![file exists $csvfile]} {
+                puts "Warning: missing .csv file '$csvfile' for '$fn'"
+                foreach fr $xtc_frames {
+                    lassign $fr step time_ps
+                    lappend atm_frame_labels [list \
+                        [format "%s | csv missing" $rep] \
+                        [format "step: %d (%.1f ps)" $step $time_ps]]
+                }
+                continue
+            }
+
+            # Parse CSV header and index rows by mdsteps (preserving order for restarts)
+            set fp [open $csvfile r]
+            if {[gets $fp header_line] < 0} {
+                close $fp
+                puts "Warning: empty .csv file '$csvfile'"
+                continue
+            }
+            set header [split [string trim $header_line] ","]
+            set idx_step [lsearch -exact $header "mdsteps"]
+            set idx_time [lsearch -exact $header "time"]
+            set idx_sid  [lsearch -exact $header "stateid"]
+            set idx_dir  [lsearch -exact $header "direction"]
+            set idx_u    [lsearch -exact $header "pertE"]
+
+            array unset rows_by_step
+            array unset seen_step
+            while {[gets $fp line] >= 0} {
+                set trimmed [string trim $line]
+                if {$trimmed eq ""} { continue }
+                set fields [split $trimmed ","]
+                if {$idx_step >= 0 && $idx_step < [llength $fields]} {
+                    set s [string trim [lindex $fields $idx_step]]
+                    lappend rows_by_step($s) $fields
+                }
+            }
+            close $fp
+
+            foreach fr $xtc_frames {
+                lassign $fr step time_ps
+                if {[info exists rows_by_step($step)]} {
+                    set occ 0
+                    if {[info exists seen_step($step)]} {
+                        set occ $seen_step($step)
+                    }
+                    set seen_step($step) [expr {$occ + 1}]
+                    set matches $rows_by_step($step)
+                    if {$occ >= [llength $matches]} {
+                        set occ [expr {[llength $matches] - 1}]
+                    }
+                    set row [lindex $matches $occ]
+
+                    set sid [lindex $row $idx_sid]
+                    set t_val [expr {$idx_time >= 0 ? [lindex $row $idx_time] : $time_ps}]
+                    if {$idx_dir >= 0 && $idx_u >= 0} {
+                        set dir [expr {int(round([lindex $row $idx_dir]))}]
+                        set u   [lindex $row $idx_u]
+                        lappend atm_frame_labels [list \
+                            [format "%s" $rep] \
+                            [format "stateid: %d (dir %+d)" $sid $dir] \
+                            [format "u: %.2f kcal/mol" $u] \
+                            [format "step: %d (%.1f ps)" $step $t_val]]
+                    } else {
+                        lappend atm_frame_labels [list \
+                            [format "%s" $rep] \
+                            [format "stateid: %d" $sid] \
+                            [format "step: %d (%.1f ps)" $step $t_val]]
+                    }
+                } else {
+                    lappend atm_frame_labels [list \
+                        [format "%s" $rep] \
+                        "stateid: N/A" \
+                        [format "step: %d (%.1f ps)" $step $time_ps]]
+                }
+            }
+        }
+    }
+
+    set nframes [molinfo $molid get numframes]
+    set nlabels [llength $atm_frame_labels]
+    if {$nframes != $nlabels} {
+        puts "Warning: VMD has $nframes frames but built $nlabels state labels"
+    } else {
+        puts "Paired all $nframes frames across loaded trajectories by exact XTC mdsteps."
+    }
+
+    # Fixed HUD overlay molecule (stays pinned when rotating/zooming)
+    set atm_hud_mol [mol new]
+    mol rename $atm_hud_mol "stateid_hud"
+    mol fix $atm_hud_mol
+    mol top $molid
+    set atm_hud_gids {}
+    set atm_last_frame -1
+
+    trace add variable vmd_frame($molid) write update_stateid_display
+    update_stateid_display vmd_frame $molid w
+}
+
+proc update_stateid_display {name idx op} {
+    global vmd_frame atm_frame_labels atm_hud_mol atm_hud_gids atm_last_frame
+
+    set f $vmd_frame($idx)
+    if {$f == $atm_last_frame} { return }
+    set atm_last_frame $f
+
+    if {$f >= 0 && $f < [llength $atm_frame_labels]} {
+        set info_lines [lindex $atm_frame_labels $f]
+        set first [lindex $info_lines 0]
+        set lines [list [format "Frame %d | %s" $f $first]]
+        foreach extra [lrange $info_lines 1 end] {
+            lappend lines $extra
+        }
+    } else {
+        set lines [list [format "Frame %d" $f] "stateid: N/A"]
+    }
+
+    puts [join $lines " | "]
+
+    if {[info exists atm_hud_gids]} {
+        foreach gid $atm_hud_gids {
+            graphics $atm_hud_mol delete $gid
+        }
+    }
+    set atm_hud_gids {}
+
+    # Compute top-left viewport corner dynamically from current VMD display geometry
+    lassign [display get size] w h
+    set aspect [expr {$h > 0 ? double($w) / double($h) : 1.0}]
+    set scr_h  [display get height]
+    set scr_d  [display get distance]
+    if {[display get projection] eq "Orthographic"} {
+        set ymax [expr {0.25 * $scr_h}]
+    } else {
+        set ymax [expr {0.5 * $scr_h * (2.0 / (2.0 - $scr_d))}]
+    }
+    set xmax [expr {$ymax * $aspect}]
+
+    set x0 [expr {-$xmax + 0.04 * $ymax}]
+    set y0 [expr { $ymax - 0.10 * $ymax}]
+    set dy [expr { 0.09 * $ymax}]
+
+    graphics $atm_hud_mol color white
+    set line_idx 0
+    foreach line $lines {
+        set y [expr {$y0 - $line_idx * $dy}]
+        lappend atm_hud_gids [graphics $atm_hud_mol text [list $x0 $y 0.0] $line size 1.0 thickness 2]
+        incr line_idx
+    }
+}
+
+setup_stateid_display

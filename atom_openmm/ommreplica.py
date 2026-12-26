@@ -4,9 +4,23 @@ Multiprocessing job transport for AsyncRE/OpenMM
 """
 import os
 import copy
-from openmm.unit import kelvin, kilojoules_per_mole, kilocalories_per_mole
-from openmm.app import XTCFile
+import numpy as np
+from openmm.unit import (
+    is_quantity,
+    kelvin,
+    kilojoules_per_mole,
+    kilocalories_per_mole,
+    nanometers,
+    picoseconds,
+)
+from openmm.app.internal.xtc_utils import xtc_write_frame, get_xtc_natoms
 from openmm import unit
+
+from atom_openmm.out_to_csv import (
+    TRE_CSV_COLUMNS,
+    ATM_CSV_COLUMNS,
+    ATM_MULTISOFTPLUS_CSV_COLUMNS,
+)
 
 class OMMReplica(object):
     #
@@ -25,6 +39,8 @@ class OMMReplica(object):
         self.cycle = 1
         self.stateid = None
         self.mdsteps = 0
+        dt = self.ommsystem.MDstepsize
+        self.dt_ps = float(dt.value_in_unit(picoseconds)) if is_quantity(dt) else float(dt)
         self.outfile = None
         self.safeckpt_file = "ckpt_is_valid"
         self.multisoftplus = False
@@ -66,11 +82,27 @@ class OMMReplica(object):
     def set_chkpt(self, chkpt):
         self.contextchkpt = chkpt
 
+    def get_output_columns(self):
+        raise NotImplementedError("Subclasses must define get_output_columns()")
+
     def open_out(self):
-        outfilename =  'r%d/%s.out' % (self._id,self.basename)
+        outfilename = 'r%d/%s.csv' % (self._id, self.basename)
+        legacy_out = 'r%d/%s.out' % (self._id, self.basename)
+        if not os.path.isfile(outfilename) and os.path.isfile(legacy_out):
+            self.logger.warning(
+                "Found legacy output file %s without %s; writing new samples to %s. "
+                "Convert legacy .out files with atm_out_to_csv before restarting if you want a single combined CSV.",
+                legacy_out,
+                outfilename,
+                outfilename,
+            )
+        needs_header = (not os.path.isfile(outfilename)) or (os.path.getsize(outfilename) == 0)
         self.outfile = open(outfilename, 'a+')
         if self.outfile is None:
             self.logger.warning("unable to open outfile %s" % outfilename)
+        elif needs_header:
+            self.outfile.write(",".join(self.get_output_columns()) + "\n")
+            self.outfile.flush()
 
     def load_checkpoint(self):
         override_safecheckpoint = self.keywords.get('OVERRIDE_SAFECHECKPOINT')
@@ -95,19 +127,64 @@ class OMMReplica(object):
             self.logger.warning("Refused attempt to save checkpoint file %s in unsafe mode. Remove file %s prior to writing checkpoints and restore it when done." % (ckptfile, self.safeckpt_file) )
 
     def open_xtc(self):
-        xtcfilename =  'r%d/%s.xtc' % (self._id,self.basename)
-        interval = int(self.keywords.get('TRJ_FREQUENCY'))
-        append = os.path.isfile(xtcfilename)
+        xtcfilename = 'r%d/%s.xtc' % (self._id, self.basename)
         self.xtcfile = xtcfilename
-        self.xtc = XTCFile(self.xtcfile, self.worker.topology, self.ommsystem.MDstepsize, interval=interval, append=append)
+        if os.path.isfile(self.xtcfile) and os.path.getsize(self.xtcfile) > 0:
+            natoms = get_xtc_natoms(self.xtcfile.encode("utf-8"))
+            expected = self.worker.topology.getNumAtoms()
+            if natoms != expected:
+                raise ValueError(
+                    f"The number of atoms in the topology ({expected}) does not match "
+                    f"the number of atoms in the XTC file ({natoms})"
+                )
 
-
-    def save_xtc(self):
+    def save_xtc(self, mdsteps=None):
         #TODO
         #boxsize options works only for NVT because the boxsize of the service worker
         #is not updated from the compute worker
+        step = int(self.mdsteps if mdsteps is None else mdsteps)
+        time_ps = float(step * self.dt_ps)
+
+        positions = self.positions
+        if is_quantity(positions):
+            positions = positions.value_in_unit(nanometers)
+        positions = np.asarray(positions, dtype=np.float32)
+        if self.worker.topology.getNumAtoms() != len(positions):
+            raise ValueError("The number of positions must match the number of atoms")
+        if np.isnan(positions).any():
+            raise ValueError("Particle position is NaN.")
+        if np.isinf(positions).any():
+            raise ValueError("Particle position is infinite.")
+        if (np.abs(positions * 1000) > (2 ** 31 - 1)).any():
+            raise ValueError("Particle position is too large for XTC format")
+
         boxsize = self.worker.simulation.context.getState().getPeriodicBoxVectors()
-        self.xtc.writeModel(self.positions, periodicBoxVectors=boxsize)
+        if boxsize is not None:
+            if is_quantity(boxsize):
+                boxsize = boxsize.value_in_unit(nanometers)
+            box_vectors = np.array(
+                [
+                    [
+                        v.value_in_unit(nanometers).x,
+                        v.value_in_unit(nanometers).y,
+                        v.value_in_unit(nanometers).z,
+                    ]
+                    if is_quantity(v)
+                    else [v.x, v.y, v.z]
+                    for v in boxsize
+                ],
+                dtype=np.float32,
+            )
+        else:
+            box_vectors = np.zeros((3, 3), dtype=np.float32)
+
+        xtc_write_frame(
+            self.xtcfile.encode("utf-8"),
+            positions,
+            box_vectors,
+            np.float32(time_ps),
+            np.int32(step),
+        )
 
     def set_mdsteps(self, mdsteps):
         self.mdsteps = mdsteps
@@ -126,12 +203,22 @@ class OMMReplica(object):
 
 
 class OMMReplicaTRE(OMMReplica):
+    def get_output_columns(self):
+        return TRE_CSV_COLUMNS
+
     def save_out(self):
         if self.pot is not None and self.par is not None:
             pot_energy = self.pot['potential_energy']
             temperature = self.par['temperature']
+            temp_val = temperature / kelvin if is_quantity(temperature) else float(temperature)
+            pot_val = pot_energy / kilojoules_per_mole if is_quantity(pot_energy) else float(pot_energy)
+            time_ps = float(self.mdsteps * self.dt_ps)
             if self.outfile is not None:
-                self.outfile.write("%d %f %f\n" % (self.stateid, temperature, pot_energy))
+                self.outfile.write(
+                    "%d,%.6f,%d,%.6f,%.6f\n"
+                    % (int(self.mdsteps), time_ps, int(self.stateid), temp_val, pot_val)
+                )
+                self.outfile.flush()
 
     def update_state_from_context(self):
         self.cycle = int(self.context.getParameter(self.ommsystem.parameter['cycle']))
@@ -157,6 +244,11 @@ class OMMReplicaTRE(OMMReplica):
             self.context.setParameter(self.ommsystem.parameter['potential_energy'], self.pot['potential_energy']/kilojoules_per_mole)
 
 class OMMReplicaATM(OMMReplica):
+    def get_output_columns(self):
+        if self.multisoftplus:
+            return ATM_MULTISOFTPLUS_CSV_COLUMNS
+        return ATM_CSV_COLUMNS
+
     def get_output_data(self):
         # return the output data for current state as a tuple
         if self.pot is not None and self.par is not None:
@@ -171,11 +263,14 @@ class OMMReplicaATM(OMMReplica):
             uh = self.par["uh"]
             uh1 = self.par["uh1"]
             w0 = self.par["w0"]
-            direction = self.par["atmdirection"]
+            direction = int(round(self.par["atmdirection"]))
+            time_ps = float(self.mdsteps * self.dt_ps)
 
             if self.multisoftplus:
                 replica_state_data = (
-                    self.stateid,
+                    int(self.mdsteps),
+                    time_ps,
+                    int(self.stateid),
                     temperature / kelvin,
                     direction,
                     lmbd1,
@@ -191,7 +286,9 @@ class OMMReplicaATM(OMMReplica):
                 )
             else:
                 replica_state_data = (
-                    self.stateid,
+                    int(self.mdsteps),
+                    time_ps,
+                    int(self.stateid),
                     temperature / kelvin,
                     direction,
                     lmbd1,
@@ -215,9 +312,10 @@ class OMMReplicaATM(OMMReplica):
                 data = [self.get_output_data()]
             except ValueError:
                 self.logger.error("unable to save output")
+                return
 
         ndata = len(data[0])
-        fmt = "%d " + "%f " * (ndata-1) + "\n"
+        fmt = "%d,%.6f,%d,%.6f,%d" + ",%.6f" * (ndata - 5) + "\n"
 
         if self.outfile is not None:
             for line in data:

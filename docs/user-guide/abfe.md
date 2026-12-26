@@ -68,7 +68,7 @@ Inside each `complexes/<jobname>/` directory, the important files are:
 | `<jobname>.yaml` | Final merged options used for this prepared calculation. |
 | `<jobname>.pdb`, `<jobname>_sys.xml` | Prepared system with the physical ligand and ghost particle. |
 | `<jobname>_0.xml`, `<jobname>_0.pdb` | Prepared state used to start production. |
-| `r*/<jobname>.out` | Perturbation-energy samples from each replica. |
+| `r*/<jobname>.csv` | Perturbation-energy samples and timestamps (`mdsteps`, `time`, `stateid`, ...) from each replica. |
 | `<jobname>.log` | Runtime log and final free-energy summary. |
 | `<jobname>.png` | UWHAM quality-control plot when requested. |
 | `vmd.in` | VMD helper file generated from the template when available. |

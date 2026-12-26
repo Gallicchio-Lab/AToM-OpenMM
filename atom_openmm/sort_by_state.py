@@ -8,23 +8,11 @@ import numpy as np
 import pandas as pd
 from openmm.app.internal.xtc_utils import read_xtc, xtc_write_frame
 
-from atom_openmm.out_to_csv import find_replica_datafiles, find_replica_dirs
-
-
-def _infer_jobname_from_csv_rundir(rundir):
-    """Infer job basename from ``r0/*.csv`` inside ``rundir``."""
-    r0_dir = os.path.join(rundir, "r0")
-    if os.path.isdir(r0_dir):
-        csv_files = sorted(f for f in os.listdir(r0_dir) if f.endswith(".csv"))
-        if len(csv_files) == 1:
-            return os.path.splitext(csv_files[0])[0]
-        if len(csv_files) > 1:
-            raise ValueError(
-                f"Multiple .csv files found in {r0_dir}: {csv_files}. Specify --jobname explicitly."
-            )
-    raise FileNotFoundError(
-        f"Could not infer jobname from {r0_dir}/*.csv. Specify --jobname explicitly."
-    )
+from atom_openmm.out_to_csv import (
+    find_replica_datafiles,
+    find_replica_dirs,
+    infer_jobname_from_csv_rundir,
+)
 
 
 def _pair_replica_xtc_frames(df, replicaid, xtc_path):
@@ -110,7 +98,7 @@ def sort_rundir_by_state(
         raise NotADirectoryError(f"Run directory does not exist: {rundir}")
 
     if jobname is None:
-        jobname = _infer_jobname_from_csv_rundir(rundir)
+        jobname = infer_jobname_from_csv_rundir(rundir)
 
     csv_files = find_replica_datafiles(rundir, jobname)
     replica_dirs = find_replica_dirs(rundir)

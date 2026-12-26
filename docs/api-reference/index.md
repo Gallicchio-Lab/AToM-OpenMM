@@ -295,17 +295,19 @@ Runs UWHAM analysis on completed AToM-OpenMM production data. It reads replica o
 
 **Usage**
 
+From inside the run directory (auto-detects `<jobname>` from `r0/<jobname>.csv` and saves `<jobname>_qc.png`):
+
 ```bash
-uwham --jobname system
+uwham
 ```
 
 From outside the run directory:
 
 ```bash
-uwham --jobname system --rundir /path/to/system
+uwham --rundir /path/to/system
 ```
 
-With explicit sample range and output files:
+With explicit jobname, sample range, and output files:
 
 ```bash
 uwham \
@@ -320,13 +322,14 @@ uwham \
 
 | <span style="display: inline-block; min-width: 10rem;">Argument</span> | Required | Meaning |
 | --- | --- | --- |
-| `--jobname` | Yes | Basename of the production run. |
+| `--jobname` | No | Basename of the production run (auto-detected from `r0/<jobname>.csv` if omitted). |
 | `--rundir` | No | Directory containing the replica folders; defaults to the current directory. |
 | `--mintimeid` | No | Only process samples after this time/sample ID. If omitted, the command discards the first third of samples. |
 | `--maxtimeid` | No | Only process samples before this time/sample ID. |
 | `--leg1DataCSVoutFile` | No | Write processed leg 1 samples and WHAM weights to CSV. |
 | `--leg2DataCSVoutFile` | No | Write processed leg 2 samples and WHAM weights to CSV. |
-| `--plotOutFile` | No | Write a PNG quality-assessment plot. |
+| `--plotOutFile` | No | Write the PNG quality-assessment plot to this path (defaults to `<rundir>/<jobname>_qc.png`). |
+| `--no-qc-plot` | No | Skip generating the quality-assessment plot. |
 
 **Expected inputs**
 

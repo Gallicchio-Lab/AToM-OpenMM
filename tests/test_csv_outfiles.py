@@ -108,15 +108,14 @@ def _test_convert_rundir_and_uwham_csv(tmp_path):
     assert "mdsteps" in csv_data["df_leg1"].columns
     assert "time" in csv_data["df_leg1"].columns
 
-    # Test uwham CLI on CSV-only directory (including auto-discard and CSV exports)
+    # Test uwham CLI on CSV-only directory with auto-detected jobname and default QC plot
     leg1_out = tmp_path / "leg1.csv"
     leg2_out = tmp_path / "leg2.csv"
+    default_qc = run_dir / "QB_A02_A09_qc.png"
     old_argv = sys.argv
     try:
         sys.argv = [
             "uwham",
-            "--jobname",
-            "QB_A02_A09",
             "--rundir",
             str(run_dir),
             "--leg1DataCSVoutFile",
@@ -125,6 +124,31 @@ def _test_convert_rundir_and_uwham_csv(tmp_path):
             str(leg2_out),
         ]
         uwham_main()
+        assert default_qc.is_file() and default_qc.stat().st_size > 0
+
+        # --no-qc-plot suppresses plot creation
+        default_qc.unlink()
+        sys.argv = [
+            "uwham",
+            "--rundir",
+            str(run_dir),
+            "--no-qc-plot",
+        ]
+        uwham_main()
+        assert not default_qc.exists()
+
+        # Explicit --plotOutFile writes to custom location
+        custom_qc = tmp_path / "custom_qc.png"
+        sys.argv = [
+            "uwham",
+            "--rundir",
+            str(run_dir),
+            "--plotOutFile",
+            str(custom_qc),
+        ]
+        uwham_main()
+        assert custom_qc.is_file() and custom_qc.stat().st_size > 0
+        assert not default_qc.exists()
     finally:
         sys.argv = old_argv
 

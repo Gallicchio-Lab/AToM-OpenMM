@@ -71,6 +71,28 @@ def find_replica_dirs(rundir):
     return [path for _, path in replicas]
 
 
+def infer_jobname_from_csv_rundir(rundir):
+    """Infer job basename from ``r0/<jobname>.csv`` inside ``rundir``."""
+    r0_dir = os.path.join(rundir, "r0")
+    if os.path.isdir(r0_dir):
+        csv_files = sorted(f for f in os.listdir(r0_dir) if f.endswith(".csv"))
+        if len(csv_files) == 1:
+            return os.path.splitext(csv_files[0])[0]
+        if len(csv_files) > 1:
+            raise ValueError(
+                f"Multiple .csv files found in {r0_dir}: {csv_files}. Specify --jobname explicitly."
+            )
+        out_files = sorted(f for f in os.listdir(r0_dir) if f.endswith(".out"))
+        if out_files:
+            raise FileNotFoundError(
+                f"No .csv files found in {r0_dir} (found legacy .out files: {out_files}). "
+                f"Convert them first with: atm_out_to_csv {rundir}"
+            )
+    raise FileNotFoundError(
+        f"Could not infer jobname from {r0_dir}/*.csv. Specify --jobname explicitly."
+    )
+
+
 def find_replica_datafiles(rundir, jobname):
     """Locate replica ``.csv`` output files in ``rundir`` for ``jobname``.
 

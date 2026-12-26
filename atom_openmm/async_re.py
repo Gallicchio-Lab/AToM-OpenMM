@@ -26,7 +26,7 @@ from atom_openmm.utils.config import parse_config
 
 import multiprocessing as mp
 
-__version__ = '8.5.0beta'
+__version__ = '8.6.0alpha'
 
 class JobManager(object):
     """

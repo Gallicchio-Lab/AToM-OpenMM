@@ -5,7 +5,7 @@ authors = [{ name = "Emilio Gallicchio", email = "emilio.gallicchio@gmail.com" }
 readme = "README.md"
 requires-python = ">=3.8"
 #dynamic = ["version"]
-version = "8.5.0beta"
+version = "8.6.0alpha"
 classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: POSIX :: Linux",

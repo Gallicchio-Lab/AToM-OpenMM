@@ -186,3 +186,23 @@ When debugging, compare:
 - The log file: echoed runtime options and progress messages.
 
 In general, edit `defaults.yaml` for shared simulation behavior and edit setup files for system lists or pair definitions. Treat generated per-system YAML files as records of a specific prepared calculation unless you are deliberately debugging or restarting that calculation.
+
+**NVIDIA cuPotential acceleration**
+
+When NVIDIA's `nv_openmm_plugin` (cuPotential) is installed and the calculation runs on the `CUDA` platform, AToM-OpenMM automatically accelerates compatible PME/LJPME nonbonded forces, `LangevinMiddleIntegrator`, and `MonteCarloBarostat`. On non-CUDA platforms (`CPU`, `Reference`, `OpenCL`, `HIP`) or when `nv_openmm_plugin` is not installed, stock OpenMM forces and integrators are used without modification.
+
+| Keyword | Default | Allowed values | Meaning |
+| --- | --- | --- | --- |
+| `USE_CUPOTENTIAL` | `True` | `True`/`False`, `"yes"`/`"no"`, `1`/`0` | Enables or disables cuPotential acceleration on `CUDA`. Set to `False` to force stock OpenMM. |
+| `CUPOTENTIAL_METHOD` | `None` (`"Prolate"`) | `"Prolate"`, `"PME"` | Long-range electrostatic lattice-sum splitting used by cuPotential. Defaults to cuPotential's `Prolate` splitting; use `"PME"` for classical Ewald splitting. |
+| `CUPOTENTIAL_BOX_SAFETY_FACTOR` | `None` | Positive float (e.g. `1.15`) | Cell-grid box-volume safety factor. When unset, AToM-OpenMM uses `DefaultNPTBoxSafety` (`1.15`) inside `ATMForce` and `AutoBoxSafety` outside `ATMForce`. |
+| `CUPOTENTIAL_ATM_CAP_MODE` | `"both"` | `"both"`, `"lj"`, `"none"` | Short-range pair-potential capping applied to `NonbondedForce` registered inside `ATMForce` when cuPotential is enabled. `"both"` caps both Lennard-Jones and Coulomb (default); `"lj"` caps only Lennard-Jones while keeping canonical Coulomb; `"none"` uses uncapped cuPotential `NonbondedForce`. LJPME forces automatically use `"lj"`. Non-ATM stages (e.g. minimization/thermalization and TRE) never cap. |
+| `CUPOTENTIAL_CAP_LJ_FACTOR` | `0.63` | Float in `(0, 1)` | Dimensionless join factor \(c_\mathrm{LJ}\) setting the Lennard-Jones capping radius \(r_0 = c_\mathrm{LJ}\sigma\) (e.g. \(r_0 \approx 0.21\ \mathrm{nm}\) for \(\sigma = 0.33\ \mathrm{nm}\)). Used when `CUPOTENTIAL_ATM_CAP_MODE` is `"both"` or `"lj"`. |
+| `CUPOTENTIAL_CAP_COULOMB_RADIUS` | `0.08` | Float in `(0, cutoff_nm)` | Join radius \(r_q\) in **nm** (`0.8` Angstrom) below which the Coulomb interaction transitions to a finite uniform-sphere core. Used when `CUPOTENTIAL_ATM_CAP_MODE` is `"both"`. |
+
+Notes:
+
+- When cuPotential is active and `INTEGRATOR` is not explicitly set, AToM-OpenMM defaults `INTEGRATOR` to `LangevinMiddle` (using cuPotential's `LangevinMiddleIntegrator` when constraints are compatible). Set `INTEGRATOR: atmmts` explicitly to keep the multi-time-step `ATMMTSLangevinIntegrator`. On stock OpenMM (or non-CUDA platforms), the default remains `atmmts`.
+- Capping affects only the cuPotential `ATMForce` code path; stock OpenMM runs remain unchanged.
+- When converting forces for `ATMForce`, AToM-OpenMM defaults the `CUPO_COMPACT_AUTOTUNE` environment variable to `"0"` (unless already set by the user) to avoid multi-context compact-convolution autotune stalls across `ATMForce`'s two internal CUDA contexts.
+- For the mathematical definition of the capped pair potentials and why capping is used with cuPotential inside `ATMForce`, see [Capped Pair Potentials for cuPotential ATM](../theory/index.md#capped-pair-potentials-for-cupotential-atm).

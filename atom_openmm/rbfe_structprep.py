@@ -90,6 +90,7 @@ class OMMSystemRBFEnoATM(OMMSystemRBFE):
         #for the integrator
         self.atmforcegroup = self.free_force_group()
         self.populate_atmforcegroup()
+        self.convert_nonbonded_forces_in_system()
 
         #add barostat
         pressure=1*bar
@@ -106,10 +107,12 @@ def do_mintherm(keywords, logger):
 
     #OpenMM system for minimization, thermalization, NPT, NVT
     #does not include ATM Force
-    syst = OMMSystemRBFEnoATM(basename, keywords, pdbtopfile, systemfile, logger)
+    (platform, platform_properties) = set_platform(keywords)
+    syst = OMMSystemRBFEnoATM(
+        basename, keywords, pdbtopfile, systemfile, logger, platform_name=platform.getName()
+    )
     syst.create_system()
     
-    (platform, platform_properties) = set_platform(keywords)
     simulation = Simulation(syst.topology, syst.system, syst.integrator, platform, platform_properties)
     simulation.context.setPositions(syst.positions)
     if syst.boxvectors is not None:
@@ -207,10 +210,12 @@ def do_lambda_annealing(keywords, logger):
     pdbtopfile = basename + ".pdb"
     systemfile = basename + "_sys.xml"
 
-    syst = OMMSystemRBFE(basename, keywords, pdbtopfile, systemfile, logger)
+    (platform, platform_properties) = set_platform(keywords)
+    syst = OMMSystemRBFE(
+        basename, keywords, pdbtopfile, systemfile, logger, platform_name=platform.getName()
+    )
     syst.create_system()
     
-    (platform, platform_properties) = set_platform(keywords)
     simulation = Simulation(syst.topology, syst.system, syst.integrator, platform, platform_properties)
     simulation.context.setPositions(syst.positions)
     if syst.boxvectors is not None:
@@ -334,10 +339,12 @@ def do_equil(keywords, logger):
     pdbtopfile = basename + ".pdb"
     systemfile = basename + "_sys.xml"
 
-    syst = OMMSystemRBFE(basename, keywords, pdbtopfile,  systemfile, logger)
+    (platform, platform_properties) = set_platform(keywords)
+    syst = OMMSystemRBFE(
+        basename, keywords, pdbtopfile, systemfile, logger, platform_name=platform.getName()
+    )
     syst.create_system()
 
-    (platform, platform_properties) = set_platform(keywords)
     simulation = Simulation(syst.topology, syst.system, syst.integrator, platform, platform_properties)
     simulation.context.setPositions(syst.positions)
     if syst.boxvectors is not None:

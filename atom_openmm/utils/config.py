@@ -50,7 +50,7 @@ def parse_config(config_file):
             if keywords.get(key, None) is not None:
                 keywords[key] = [int(x) for x in keywords[key]]
 
-        for key in ("VERBOSE",):
+        for key in ("VERBOSE", "USE_CUPOTENTIAL"):
             if keywords.get(key, None) is not None and isinstance(keywords[key], str):
                 if keywords[key].lower() == "yes":
                     keywords[key] = True

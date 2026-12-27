@@ -1,0 +1,307 @@
+#input internal molecule indexes (generalized for any number of sidechains)
+#Example:
+#set LIG1_first_index 239
+#set LIG2_first_index 417
+#set fLIG1_anchors { {25 24 37} {58 55 59} {10 9 11} }
+#set fLIG2_anchors { {25 24 27} {48 45 49} {10 9 11} }
+#set fLIG1_sidechains { {42} {17 18} {44 45} }
+#set fLIG2_sidechains { {26 162 163} {129 175 176} {46 47} }
+
+#first atom index of each ligand in the system (0-indexed, replaced by run-atf.py)
+set LIG1_first_index <LIG1_FIRST_INDEX>
+set LIG2_first_index <LIG2_FIRST_INDEX>
+
+#molecular indexes (1-indexed lists of lists, replaced by setup-atm.sh)
+set fLIG1_anchors { <LIG1_ANCHOR_ATOMS_LIST> }
+set fLIG2_anchors { <LIG2_ANCHOR_ATOMS_LIST> }
+set fLIG1_sidechains { <LIG1_SIDECHAIN_ATOMS_LIST> }
+set fLIG2_sidechains { <LIG2_SIDECHAIN_ATOMS_LIST> }
+
+set num_regions [llength $fLIG1_anchors]
+if {$num_regions != [llength $fLIG2_anchors] || $num_regions != [llength $fLIG2_sidechains]} {
+    puts "Error: inconsistent number of anchor/sidechain lists in vmd.in ($num_regions, [llength $fLIG2_anchors], [llength $fLIG2_sidechains])"
+}
+
+set framesLIG1 [list]
+foreach grp $fLIG1_anchors {
+    if {[llength $grp] != 3} {
+        puts "Error: expected 3 anchor atoms in LIG1 anchor group '$grp'"
+    }
+    set f [list]
+    foreach x $grp {
+        lappend f [expr {($x - 1) + $LIG1_first_index}]
+    }
+    lappend framesLIG1 $f
+}
+
+set framesLIG2 [list]
+foreach grp $fLIG2_anchors {
+    if {[llength $grp] != 3} {
+        puts "Error: expected 3 anchor atoms in LIG2 anchor group '$grp'"
+    }
+    set f [list]
+    foreach x $grp {
+        lappend f [expr {($x - 1) + $LIG2_first_index}]
+    }
+    lappend framesLIG2 $f
+}
+
+set sidechainsLIG1 [list]
+foreach grp $fLIG1_sidechains {
+    set sc [list]
+    foreach x $grp {
+        lappend sc [expr {($x - 1) + $LIG1_first_index}]
+    }
+    lappend sidechainsLIG1 $sc
+}
+
+set sidechainsLIG2 [list]
+set lig2_extra_vis_indices [list]
+for {set k 0} {$k < $num_regions} {incr k} {
+    set grp [lindex $fLIG2_sidechains $k]
+    set sc [list]
+    foreach x $grp {
+        set gidx [expr {($x - 1) + $LIG2_first_index}]
+        lappend sc $gidx
+        lappend lig2_extra_vis_indices $gidx
+    }
+    lappend sidechainsLIG2 $sc
+    if {[llength $sc] > 0} {
+        lappend lig2_extra_vis_indices [lindex [lindex $framesLIG2 $k] 0]
+    }
+}
+set lig2_extra_vis_indices [lsort -integer -unique $lig2_extra_vis_indices]
+
+
+# =====================================================================
+# 1. FOUNDATIONAL MATH HELPERS (Vector operations for {x y z} lists)
+# =====================================================================
+
+proc vec3_sub {v1 v2} {
+    return [list [expr {[lindex $v1 0] - [lindex $v2 0]}] \
+                 [expr {[lindex $v1 1] - [lindex $v2 1]}] \
+                 [expr {[lindex $v1 2] - [lindex $v2 2]}]]
+}
+
+proc vec3_scale {v scalar} {
+    return [list [expr {[lindex $v 0] * $scalar}] \
+                 [expr {[lindex $v 1] * $scalar}] \
+                 [expr {[lindex $v 2] * $scalar}]]
+}
+
+proc dot3 {v1 v2} {
+    return [expr {[lindex $v1 0]*[lindex $v2 0] + \
+                  [lindex $v1 1]*[lindex $v2 1] + \
+                  [lindex $v1 2]*[lindex $v2 2]}]
+}
+
+proc cross {v1 v2} {
+    set x1 [lindex $v1 0]; set y1 [lindex $v1 1]; set z1 [lindex $v1 2]
+    set x2 [lindex $v2 0]; set y2 [lindex $v2 1]; set z2 [lindex $v2 2]
+    return [list [expr {$y1*$z2 - $z1*$y2}] \
+                 [expr {$z1*$x2 - $x1*$z2}] \
+                 [expr {$x1*$y2 - $y1*$x2}]]
+}
+
+
+# =====================================================================
+# 2. ALL-SELECTION TRANSFORMATION PROCEDURE
+# =====================================================================
+
+#/**
+# * @brief Transforms coordinates of a VMD selection based on reference frames defined by other selections.
+# * @param target_sel  The active VMD atom selection handle to transform and update.
+# * @param sel_a1      Selection defining the origin of Frame 1
+# * @param sel_b1      Selection defining the direction of Frame 1
+# * @param sel_c1      Selection defining the plane of Frame 1
+# * @param sel_a2      Selection defining the origin of Frame 2
+# * @param sel_b2      Selection defining the direction of Frame 2
+# * @param sel_c2      Selection defining the plane of Frame 2
+# */
+proc rtTransform {target_sel sel_a1 sel_b1 sel_c1 sel_a2 sel_b2 sel_c2} {
+    # Verify that the target selection actually contains atoms to prevent crashes
+    set num_atoms [$target_sel num]
+    if {$num_atoms == 0} {
+        puts "Error: The target atom selection is empty."
+        return
+    }
+
+    # Extract the 3D coordinate vectors from the first atom in each anchor selection
+    set a1 [lindex [$sel_a1 get {x y z}] 0]
+    set b1 [lindex [$sel_b1 get {x y z}] 0]
+    set c1 [lindex [$sel_c1 get {x y z}] 0]
+    
+    set a2 [lindex [$sel_a2 get {x y z}] 0]
+    set b2 [lindex [$sel_b2 get {x y z}] 0]
+    set c2 [lindex [$sel_c2 get {x y z}] 0]
+
+    # --- Precompute Frame 1 Orientation Geometry ---
+    set v1 [vec3_sub $b1 $a1]
+    set u1 [vec3_sub $c1 $a1]
+    set v1_norm [expr {sqrt([dot3 $v1 $v1])}]
+    set z1 [vec3_scale $v1 [expr {1.0 / $v1_norm}]]
+    
+    set h1 [dot3 $u1 $z1]
+    set X1 [vec3_sub $u1 [vec3_scale $z1 $h1]]
+    set X1_norm [expr {sqrt([dot3 $X1 $X1])}]
+    set x1 [vec3_scale $X1 [expr {1.0 / $X1_norm}]]
+    set y1 [cross $z1 $x1]
+    
+    # --- Precompute Frame 2 Orientation Geometry ---
+    set v2 [vec3_sub $b2 $a2]
+    set u2 [vec3_sub $c2 $a2]
+    set v2_norm [expr {sqrt([dot3 $v2 $v2])}]
+    set z2 [vec3_scale $v2 [expr {1.0 / $v2_norm}]]
+    
+    set h2 [dot3 $u2 $z2]
+    set X2 [vec3_sub $u2 [vec3_scale $z2 $h2]]
+    set X2_norm [expr {sqrt([dot3 $X2 $X2])}]
+    set x2 [vec3_scale $X2 [expr {1.0 / $X2_norm}]]
+    set y2 [cross $z2 $x2]
+
+    # --- Batch Process Target Coordinates ---
+    set current_coords [$target_sel get {x y z}]
+    set updated_coords [list]
+
+    foreach p_in $current_coords {
+        # Project P1 into Local Frame 1 Space
+        set dP1 [vec3_sub $p_in $a1]
+        set p_local_x [dot3 $dP1 $x1]
+        set p_local_y [dot3 $dP1 $y1]
+        set p_local_z [dot3 $dP1 $z1]
+        
+        # Compute Output Coordinates inside Global Frame 2
+        set p_out_x [expr {[lindex $a2 0] + [lindex $x2 0]*$p_local_x + [lindex $y2 0]*$p_local_y + [lindex $z2 0]*$p_local_z}]
+        set p_out_y [expr {[lindex $a2 1] + [lindex $x2 1]*$p_local_x + [lindex $y2 1]*$p_local_y + [lindex $z2 1]*$p_local_z}]
+        set p_out_z [expr {[lindex $a2 2] + [lindex $x2 2]*$p_local_x + [lindex $y2 2]*$p_local_y + [lindex $z2 2]*$p_local_z}]
+        
+        lappend updated_coords [list $p_out_x $p_out_y $p_out_z]
+    }
+
+    # Write the transformed coordinates immediately back to the target selection
+    $target_sel set {x y z} $updated_coords
+    
+    puts "Successfully transformed $num_atoms atoms using selection anchors."
+}
+
+proc check_rigidity {coords_before coords_after} {
+    set num_atoms [llength $coords_before]
+    
+    if {$num_atoms != [llength $coords_after]} {
+        puts "Error: Coordinate lists have different atom counts!"
+        return
+    }
+
+    set max_error 0.0
+    set sum_error 0.0
+    set pair_count 0
+
+    # Loop through every unique pair of atoms in the selection
+    for {set i 0} {$i < $num_atoms} {incr i} {
+        set p1_before [lindex $coords_before $i]
+        set p1_after  [lindex $coords_after $i]
+        
+        for {set j [expr {$i + 1}]} {$j < $num_atoms} {incr j} {
+            set p2_before [lindex $coords_before $j]
+            set p2_after  [lindex $coords_after $j]
+            
+            # Calculate distance between Atom I and Atom J in both states
+            set dist_before [veclength [vecsub $p1_before $p2_before]]
+            set dist_after  [veclength [vecsub $p1_after  $p2_after]]
+            
+            # Find the absolute difference (distortion)
+            set error [expr {abs($dist_before - $dist_after)}]
+            
+            if {$error > $max_error} {
+                set max_error $error
+            }
+            set sum_error [expr {$sum_error + $error}]
+            incr pair_count
+        }
+    }
+
+    set avg_error [expr {$pair_count > 0 ? $sum_error / $pair_count : 0.0}]
+
+    # Print a clean diagnostic report
+    puts "--- Rigidity Check Report ---"
+    puts "Pairs compared   : $pair_count"
+    puts "Max Distortion   : [format "%.6f" $max_error] A"
+    puts "Avg Distortion   : [format "%.6f" $avg_error] A"
+
+    # 1e-4 Angstroms allows for standard floating-point rounding fuzz
+    if {$max_error > 1e-4} {
+        puts ">>> WARNING: The molecule's shape was distorted by the transformation!"
+    } else {
+        puts ">>> SUCCESS: Internal geometry is perfectly preserved (Rigid Body)."
+    }
+    puts "-----------------------------"
+}
+
+
+menu graphics on
+
+mol modselect 0 0 protein and noh
+mol color Name
+mol representation Lines 1.000000
+mol selection protein and noh
+mol material Opaque
+
+mol addrep 0
+mol modselect 1 0 resname L1 and noh
+mol modstyle 1 0 Licorice 0.300000 12.000000 12.000000
+
+mol addrep 0
+if {[llength $lig2_extra_vis_indices] > 0} {
+    mol modselect 2 0 "(resname L2 and noh) or index $lig2_extra_vis_indices"
+} else {
+    mol modselect 2 0 "resname L2 and noh"
+}
+mol modstyle 2 0 Licorice 0.300000 12.000000 12.000000
+mol modcolor 2 0 Type
+color Type C green
+
+
+for {set i 0} {$i < [molinfo top get numframes]} {incr i} {
+    set anchor_moves [list]
+
+    for {set k 0} {$k < $num_regions} {incr k} {
+        set sc2 [lindex $sidechainsLIG2 $k]
+        if {[llength $sc2] == 0} {
+            continue
+        }
+
+        set f1 [lindex $framesLIG1 $k]
+        set f2 [lindex $framesLIG2 $k]
+
+        set selA1 [atomselect top "index [lindex $f1 0]" frame $i]
+        set selB1 [atomselect top "index [lindex $f1 1]" frame $i]
+        set selC1 [atomselect top "index [lindex $f1 2]" frame $i]
+
+        set selA2 [atomselect top "index [lindex $f2 0]" frame $i]
+        set selB2 [atomselect top "index [lindex $f2 1]" frame $i]
+        set selC2 [atomselect top "index [lindex $f2 2]" frame $i]
+
+        set selD  [atomselect top "index $sc2" frame $i]
+
+        rtTransform $selD $selA2 $selB2 $selC2 \
+                          $selA1 $selB1 $selC1
+
+        set a1_coord [lindex [$selA1 get {x y z}] 0]
+        lappend anchor_moves [list [lindex $f2 0] $a1_coord]
+
+        $selA1 delete; $selB1 delete; $selC1 delete
+        $selA2 delete; $selB2 delete; $selC2 delete
+        $selD  delete
+    }
+
+    # Move L2 anchor origin atoms to their L1 anchor origin positions
+    # after all sidechain transformations for this frame have been computed
+    foreach move $anchor_moves {
+        set a2_idx   [lindex $move 0]
+        set a1_coord [lindex $move 1]
+        set selA2 [atomselect top "index $a2_idx" frame $i]
+        $selA2 set {x y z} [list $a1_coord]
+        $selA2 delete
+    }
+}
+

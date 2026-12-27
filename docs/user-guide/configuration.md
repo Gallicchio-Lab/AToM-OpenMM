@@ -12,7 +12,7 @@ The newer ABFE and RBFE tutorials use this structure:
 scripts/
   setup-settings.sh
   defaults.yaml
-  run-atm.py
+  run-atm.py        # or run-atf.py for frame-based ATF workflows
   run_template.sh
 complexes/
   system-name/
@@ -24,9 +24,9 @@ The roles are:
 
 | File | Role |
 | --- | --- |
-| `setup-settings.sh` | Lists the systems or perturbations to prepare, such as receptors, ligands, peptide pairs, mutation residues, or alignment inputs. |
+| `setup-settings.sh` | Lists the systems or perturbations to prepare, such as receptors, ligands, peptide pairs, mutation residues, alignment inputs, or anchor/sidechain atom groups. |
 | `defaults.yaml` | Stores shared simulation options used across all systems in the tutorial. |
-| `run-atm.py` | Combines the shared defaults with system-specific information and generated atom selections. |
+| `run-atm.py` / `run-atf.py` | Combines the shared defaults with system-specific information and generated atom selections. |
 | `system-name.yaml` | The generated per-system options file written into each calculation directory. |
 | `run.sh` | Launches preparation, production, and analysis for one system or perturbation. |
 
@@ -46,6 +46,7 @@ The tables below explain the main keywords used by the newer `defaults.yaml` fil
 | `INTERMEDIATE` | Marks intermediate states, commonly around the midpoint of the alchemical path. |
 | `LAMBDA1` | First softplus lambda parameter for each state. |
 | `LAMBDA2` | Second softplus lambda parameter for each state. |
+| `LAMBDA3` | Optional third softplus lambda parameter for multi-softplus schedules. |
 
 **Soft-core and bias parameters**
 
@@ -53,7 +54,9 @@ The tables below explain the main keywords used by the newer `defaults.yaml` fil
 | --- | --- |
 | `ALPHA` | Softplus sharpness parameter. |
 | `U0` | Softplus energy offset parameter, in kcal/mol. |
+| `U1` | Optional second softplus energy offset parameter for multi-softplus schedules, in kcal/mol. |
 | `W0COEFF` | Additive bias coefficient for each state. |
+| `PERTE_OFFSET` | Optional constant offset subtracted from the perturbation energy, in kcal/mol (default `0.0`). |
 | `UMAX` | Maximum energy parameter for the soft-core binding energy, in kcal/mol. |
 | `ACORE` | Dimensionless soft-core parameter. |
 | `UBCORE` | Soft-core energy parameter, in kcal/mol. |
@@ -81,10 +84,108 @@ The tables below explain the main keywords used by the newer `defaults.yaml` fil
 
 | Keyword | Meaning |
 | --- | --- |
-| `FRICTION_COEFF` | Langevin friction coefficient. |
-| `HMASS` | Hydrogen mass used for hydrogen mass repartitioning. |
+| `FRICTION_COEFF` | Langevin friction coefficient, in ps^-1. |
+| `HMASS` | Hydrogen mass used for hydrogen mass repartitioning, in amu. |
+| `VAR_ATOMS_MASS_SCALE` | Optional mass scaling factor applied to variable atoms (`LIGAND1_VAR_ATOMS`, `LIGAND2_VAR_ATOMS`) and their associated anchor/attachment atoms (`ALIGN_LIGAND*_REF_ATOMS` in frame-based ATF, or `LIGAND*_ATTACH_ATOM` in particle-based variable displacement). Damps high-frequency bond/angle vibrations and lever-arm forces on anchor atoms to stabilize MD integration without altering equilibrium configurational averages or ΔΔG. |
 | `TIME_STEP` | MD time step, in ps. |
-| `LIGAND_FORCE_FIELD` | Force field used for the physical ligand. |
+| `LIGAND_FORCE_FIELD` | Force field used for the physical ligand (for example `openff-2.3.0` or `gaff-2.2.20`). |
+| `OPENMM_PLATFORM` | Optional OpenMM platform override (for example `CUDA`, `OpenCL`, `CPU`, or `Reference`). |
+
+**Structure preparation**
+
+| Keyword | Meaning |
+| --- | --- |
+| `MINTHERM_RESTRAIN_SOLUTES` | `'YES'` (default) or `'NO'`. Temporarily restrains all non-solvent atoms during minimization and thermalization. |
+| `MINTHERM_TIME_STEP` | Optional MD time step used during structure preparation, in ps (defaults to `0.001`). |
+| `THERMALIZATION_STEPS` | Number of MD steps for thermalization (default `150000`). |
+| `ANNEALING_STEPS` | Number of MD steps for lambda annealing (default `250000`). |
+| `EQUILIBRATION_STEPS` | Number of MD steps for equilibration at the intermediate state (default `150000`). |
+| `STEPS_PER_CYCLE` | Reporting and trajectory interval during structure preparation, in MD steps (default `5000`). |
+
+**Binding-site, positional, and exclusion restraints**
+
+| Keyword | Meaning |
+| --- | --- |
+| `RCPT_CHAIN_NAMES` | Receptor chain IDs used to build the receptor internal frame and identify receptor atoms (default `['A']`). |
+| `CM_KF` | Force constant for the flat-bottom binding-site center-of-mass restraint, in kcal/mol/Angstrom squared. |
+| `CM_TOL` | Radius/tolerance of the flat-bottom binding-site restraint, in Angstroms. |
+| `POSRE_FORCE_CONSTANT` | Force constant for positional restraints, in kcal/mol/Angstrom squared. |
+| `POSRE_TOLERANCE` | Radius/tolerance for positional restraints, in Angstroms. |
+| `EXCLUSION_POT_SIGMA` | Repulsive distance parameter σ for the short-range exclusion potential, in Angstroms (default `6.0`). |
+| `EXCLUSION_POT_EPSILON` | Energy scale ε for the short-range exclusion potential, in kcal/mol (default `1.0`). |
+| `EXCLUSION_POT_EXPONENT` | Even positive integer exponent *n* in the purely repulsive exclusion potential `4 * ε * (σ / r)^n` (default `6`). |
+
+**Workflow-specific keywords**
+
+ABFE with a ghost ligand:
+
+| Keyword | Meaning |
+| --- | --- |
+| `GHOST_MASS` | Mass assigned to the one-atom noninteracting ghost ligand. |
+
+Small-molecule RBFE:
+
+| Keyword | Meaning |
+| --- | --- |
+| `LIGAND_FORCE_FIELD` | Force field used for ligands and cofactors, such as OpenFF or GAFF. |
+| `ALIGN_KF_SEP` | Separation component of the ligand alignment restraint. Set to `0.0` in variable-displacement and frame-based ATF workflows. |
+| `ALIGN_K_THETA` | Orientation component of the ligand alignment restraint. Set to `0.0` in frame-based ATF workflows. |
+| `ALIGN_K_PSI` | Roll component of the ligand alignment restraint. Set to `0.0` in frame-based ATF workflows. |
+| `ALIGN_LIGAND1_REF_ATOMS` | 0-indexed ligand-local reference atom indexes (relative to the first atom of ligand 1). Either a single 3-atom list `[a, b, c]` or, in multi-site frame-based ATF, a list of 3-atom lists `[[a1, b1, c1], [a2, b2, c2], ...]`. Used for alignment restraints and—when `LIGAND1_ATTACH_ATOM` is omitted—to define the local coordinate frames for frame-based variable displacements (`ParticleFrameDisplacement`). |
+| `ALIGN_LIGAND2_REF_ATOMS` | 0-indexed ligand-local reference atom indexes for ligand 2, matching the structure of `ALIGN_LIGAND1_REF_ATOMS`. |
+
+Frame-based Alchemical Transfer (ATF) RBFE:
+
+Frame-based Alchemical Transfer (ATF) is enabled in `OMMSystemRBFE` when `LIGAND1_VAR_ATOMS` and `LIGAND2_VAR_ATOMS` are set, `LIGAND1_ATTACH_ATOM` and `LIGAND2_ATTACH_ATOM` are **not** set, and `ALIGN_LIGAND1_REF_ATOMS` and `ALIGN_LIGAND2_REF_ATOMS` are provided instead.
+
+- **Single-site vs. multi-site ATF**: `LIGAND1_VAR_ATOMS`, `LIGAND2_VAR_ATOMS`, `ALIGN_LIGAND1_REF_ATOMS`, and `ALIGN_LIGAND2_REF_ATOMS` may be specified as single lists (one variable region and one 3-atom anchor frame) or as **lists of lists** (one variable-atom sublist and one 3-atom anchor triplet per transformation site). Using lists of lists enables multi-site ATF with any number of simultaneous R-group transformations; an empty variable sublist `[]` is allowed when a substituent is present on only one of the two ligands.
+- **Common core vs. variable R-groups**: Paired atoms in `LIGAND1_COMMON_ATOMS` and `LIGAND2_COMMON_ATOMS` directly swap coordinates (`ParticleOffsetDisplacement`), while each variable sublist in `LIGAND1_VAR_ATOMS` and `LIGAND2_VAR_ATOMS` undergoes a rigid-body local-frame transformation (`ParticleFrameDisplacement`) between the corresponding 3-atom anchor frames in `ALIGN_LIGAND1_REF_ATOMS` and `ALIGN_LIGAND2_REF_ATOMS`.
+- **Alignment restraints and mass scaling**: Because frame transformations automatically account for arbitrary rigid-body translations and rotations between `L1` and `L2`, `ALIGN_KF_SEP`, `ALIGN_K_THETA`, and `ALIGN_K_PSI` are set to `0.0`. `VAR_ATOMS_MASS_SCALE` (typically `4.0` with a `0.001` ps `TIME_STEP`) is used to damp lever-arm forces on the anchor atoms.
+
+Protein-peptide RBFE:
+
+| Keyword | Meaning |
+| --- | --- |
+| `MUTATION_RESID` | Generated mutation residue identifier used to define common and variable peptide atoms. |
+| `PP_BACKBONE` | Optional peptide backbone atom names used by the protein-peptide helper. |
+| `ALIGN_KF_SEP`, `ALIGN_K_THETA`, `ALIGN_K_PSI` | Alignment restraint settings used by the RBFE production workflow. |
+
+**System Specific keywords**
+
+These settings regulate in detail the nature of the alchemical transformations. They are usually generated automatically by the workflow scripts.
+
+| Keyword | Meaning |
+| --- | --- |
+| `BASENAME` | Job name used to derive input and output filenames. |
+| `WORKDIR` | Calculation working directory. |
+| `DISPLACEMENT` | Vector that places the second ligand, peptide, or ghost in the displaced solvent position. |
+| `DISPL0_LIG1`, `DISPL1_LIG1`, `DISPL0_LIG2`, `DISPL1_LIG2` | Optional per-ligand initial and final displacement vectors for fixed-displacement ATM. |
+| `LIGOFFSET` | Initial offset vector from the origin of the receptor internal frame (`RCPT_FRAME_ATOMS_O`) to the bound ligand center of mass (`LIGAND1_CM_ATOMS`), defining the center of the spherical binding-site volume. |
+| `LIGAND1_ATOMS`, `LIGAND2_ATOMS` | Global 0-indexed atom indexes for the two alchemical partners (`L1` and `L2`). In ghost-ligand ABFE, ligand 2 is the ghost. |
+| `LIGAND1_VAR_ATOMS`, `LIGAND2_VAR_ATOMS` | Global 0-indexed variable atom indexes transferred by variable-displacement ATM or frame-based ATF. Can be a single list (for one variable region or dual-topology transfer of the whole ligand) or a list of lists (one list per R-group site, with matching counts between ligands; empty sublists `[]` are allowed). |
+| `LIGAND1_COMMON_ATOMS`, `LIGAND2_COMMON_ATOMS` | Ordered global 0-indexed atom lists of the shared core atoms in one-to-one correspondence between `L1` and `L2`. Paired common atoms swap coordinates directly via `ParticleOffsetDisplacement`. If omitted when `LIGAND*_VAR_ATOMS` is set, AToM-OpenMM derives them as the sorted complement of `LIGAND*_VAR_ATOMS` in `LIGAND*_ATOMS`. |
+| `LIGAND1_ATTACH_ATOM`, `LIGAND2_ATTACH_ATOM` | Global 0-indexed attachment atom index (or list of indexes matching multi-region `LIGAND*_VAR_ATOMS`) selecting particle-based variable displacement (`ParticleOffsetDisplacement`). Omit these keywords when using `ALIGN_LIGAND*_REF_ATOMS` to enable frame-based ATF (`ParticleFrameDisplacement`). |
+| `LIGAND1_CM_ATOMS`, `LIGAND2_CM_ATOMS` | Global 0-indexed atom indexes used to define ligand centers of mass for the binding-site restraint. |
+| `RCPT_CM_ATOMS` | Global 0-indexed receptor atoms defining the binding-site reference center (typically identical to `RCPT_FRAME_ATOMS_O`). |
+| `RCPT_FRAME_ATOMS_O`, `RCPT_FRAME_ATOMS_Z`, `RCPT_FRAME_ATOMS_Y` | Global 0-indexed receptor atom groups (built from Cα principal-axis groups) defining the origin, *z*-axis, and *yz*-plane of the rotationally invariant internal receptor frame used by `VsiteRestraintForceCMCMInternal`. |
+| `POS_RESTRAINED_ATOMS` | Global 0-indexed atom indexes subject to flat-bottom positional restraints (`POSRE_FORCE_CONSTANT`, `POSRE_TOLERANCE`). |
+| `EXCLUSION_POT_MOL1_INDEXES`, `EXCLUSION_POT_MOL2_INDEXES` | Global 0-indexed atom lists defining the two groups interacting through the short-range purely repulsive `ExclusionForce` (configured by `EXCLUSION_POT_SIGMA`, `EXCLUSION_POT_EPSILON`, and `EXCLUSION_POT_EXPONENT`). Typically `MOL1` holds heavy atoms of the receptor (and in ATF/RBFE, also heavy atoms of bound ligand `L1`) and `MOL2` holds heavy atoms of the unbound ligand `L2`, preventing `L2` from approaching the complex and disabling the VSite restraint on `L2`. |
+| `VARIABLE_FORCE_GROUP` | Optional OpenMM force group index whose forces are assigned to `ATMForce` when using custom force-group partitioning. |
+
+Tutorial defaults are usually set for short demonstration runs. For quantitative work, increase `MAX_SAMPLES`, `WALL_TIME`, and scheduler time limits consistently.
+
+## Generated Per-System YAML
+
+The helper workflows write a merged YAML file into each calculation directory. This file records the final options used by `rbfe_structprep`, `rbfe_production`, and related analysis calls.
+
+When debugging, compare:
+
+- `scripts/defaults.yaml`: shared settings you intended to use.
+- `scripts/setup-settings.sh`: systems, pairs, and workflow-specific setup inputs.
+- `complexes/<system>/<system>.yaml`: final generated options for one calculation.
+- The log file: echoed runtime options and progress messages.
+
+In general, edit `defaults.yaml` for shared simulation behavior and edit setup files for system lists or pair definitions. Treat generated per-system YAML files as records of a specific prepared calculation unless you are deliberately debugging or restarting that calculation.
 
 **NVIDIA cuPotential acceleration**
 
@@ -105,74 +206,3 @@ Notes:
 - Capping affects only the cuPotential `ATMForce` code path; stock OpenMM runs remain unchanged.
 - When converting forces for `ATMForce`, AToM-OpenMM defaults the `CUPO_COMPACT_AUTOTUNE` environment variable to `"0"` (unless already set by the user) to avoid multi-context compact-convolution autotune stalls across `ATMForce`'s two internal CUDA contexts.
 - For the mathematical definition of the capped pair potentials and why capping is used with cuPotential inside `ATMForce`, see [Capped Pair Potentials for cuPotential ATM](../theory/index.md#capped-pair-potentials-for-cupotential-atm).
-
-**Binding-site and positional restraints**
-
-| Keyword | Meaning |
-| --- | --- |
-| `RCPT_CHAIN_NAMES` | Receptor chain IDs used to build the receptor frame and identify receptor atoms. |
-| `CM_KF` | Force constant for the flat-bottom binding-site center-of-mass restraint, in kcal/mol/Angstrom squared. |
-| `CM_TOL` | Radius/tolerance of the flat-bottom binding-site restraint, in Angstroms. |
-| `POSRE_FORCE_CONSTANT` | Force constant for positional restraints, in kcal/mol/Angstrom squared. |
-| `POSRE_TOLERANCE` | Radius/tolerance for positional restraints, in Angstroms. |
-
-**Workflow-specific keywords**
-
-ABFE with a ghost ligand:
-
-| Keyword | Meaning |
-| --- | --- |
-| `GHOST_MASS` | Mass assigned to the one-atom noninteracting ghost ligand. |
-
-Small-molecule RBFE:
-
-| Keyword | Meaning |
-| --- | --- |
-| `LIGAND_FORCE_FIELD` | Force field used for ligands and cofactors, such as OpenFF or GAFF. |
-| `ALIGN_KF_SEP` | Separation component of the ligand alignment restraint. A value of zero is used in variable-displacement examples. |
-| `ALIGN_K_THETA` | Orientation component of the ligand alignment restraint. |
-| `ALIGN_K_PSI` | Roll component of the ligand alignment restraint. |
-| `ALIGN_LIGAND1_REF_ATOMS` | Generated reference atom indexes for ligand 1 alignment. |
-| `ALIGN_LIGAND2_REF_ATOMS` | Generated reference atom indexes for ligand 2 alignment. |
-
-Protein-peptide RBFE:
-
-| Keyword | Meaning |
-| --- | --- |
-| `MUTATION_RESID` | Generated mutation residue identifier used to define common and variable peptide atoms. |
-| `PP_BACKBONE` | Optional peptide backbone atom names used by the protein-peptide helper. |
-| `ALIGN_KF_SEP`, `ALIGN_K_THETA`, `ALIGN_K_PSI` | Alignment restraint settings used by the RBFE production workflow. |
-
-**System Specific keywords**
-
-These settings regulate in detail the nature of the alchemical transformations. They are usually generated automatically by the workflow scripts.
-
-| Keyword | Meaning |
-| --- | --- |
-| `BASENAME` | Job name used to derive input and output filenames. |
-| `WORKDIR` | Calculation working directory. |
-| `DISPLACEMENT` | Vector that places the second ligand, peptide, or ghost in the displaced solvent position. |
-| `LIGOFFSET` | Offset used internally for ligand placement and ATM setup. |
-| `LIGAND1_ATOMS`, `LIGAND2_ATOMS` | Atom indexes for the two alchemical partners. In ghost-ligand ABFE, ligand 2 is the ghost. |
-| `LIGAND1_VAR_ATOMS`, `LIGAND2_VAR_ATOMS` | Variable atom indexes affected by the alchemical transformation. |
-| `LIGAND1_ATTACH_ATOM`, `LIGAND2_ATTACH_ATOM` | Attachment atoms used for displacement and visualization helpers. |
-| `LIGAND1_CM_ATOMS`, `LIGAND2_CM_ATOMS` | Atom indexes used to define ligand centers of mass. |
-| `RCPT_CM_ATOMS` | Receptor atoms defining the binding-site center. |
-| `RCPT_FRAME_ATOMS_O`, `RCPT_FRAME_ATOMS_Z`, `RCPT_FRAME_ATOMS_Y` | Receptor atom groups defining the internal receptor frame. |
-| `POS_RESTRAINED_ATOMS` | Atom indexes subject to positional restraints. |
-| `EXCLUSION_POT_MOL1_INDEXES`, `EXCLUSION_POT_MOL2_INDEXES` | Atom indexes used by the short-range exclusion potential. |
-
-Tutorial defaults are usually set for short demonstration runs. For quantitative work, increase `MAX_SAMPLES`, `WALL_TIME`, and scheduler time limits consistently.
-
-## Generated Per-System YAML
-
-The helper workflows write a merged YAML file into each calculation directory. This file records the final options used by `rbfe_structprep`, `rbfe_production`, and related analysis calls.
-
-When debugging, compare:
-
-- `scripts/defaults.yaml`: shared settings you intended to use.
-- `scripts/setup-settings.sh`: systems, pairs, and workflow-specific setup inputs.
-- `complexes/<system>/<system>.yaml`: final generated options for one calculation.
-- The log file: echoed runtime options and progress messages.
-
-In general, edit `defaults.yaml` for shared simulation behavior and edit setup files for system lists or pair definitions. Treat generated per-system YAML files as records of a specific prepared calculation unless you are deliberately debugging or restarting that calculation.

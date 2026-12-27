@@ -382,20 +382,21 @@ def _test_multi_var_atoms_atmforce(tmp_path):
     _assert_fails(lambda: OMMSystemRBFE("QB_A08_A07", kw_bad, pdbfile, sysfile, logger).create_system())
 
     # 2. Frame-based displacements with 1, 2, 3, 4 lists and empty sublist
-    if hasattr(mm, "ParticleFrameDisplacement"):
-        base_frame = copy.deepcopy(base_kw)
-        base_frame.pop("LIGAND1_ATTACH_ATOM", None)
-        base_frame.pop("LIGAND2_ATTACH_ATOM", None)
-        base_frame.pop("LIGAND1_COMMON_ATOMS", None)
-        base_frame.pop("LIGAND2_COMMON_ATOMS", None)
-        base_frame["VAR_ATOMS_MASS_SCALE"] = 2.0
+    base_frame = copy.deepcopy(base_kw)
+    base_frame.pop("LIGAND1_ATTACH_ATOM", None)
+    base_frame.pop("LIGAND2_ATTACH_ATOM", None)
+    base_frame.pop("LIGAND1_COMMON_ATOMS", None)
+    base_frame.pop("LIGAND2_COMMON_ATOMS", None)
+    base_frame["VAR_ATOMS_MASS_SCALE"] = 2.0
 
-        # 3 variable regions
-        kw_f3 = copy.deepcopy(base_frame)
-        kw_f3["LIGAND1_VAR_ATOMS"] = [[4671, 4673], [4682, 4683], [4684, 4685, 4686]]
-        kw_f3["LIGAND2_VAR_ATOMS"] = [[4715, 4716, 4717], [4718, 4719], [4720, 4721, 4722, 4723, 4724, 4725, 4726, 4727, 4728]]
-        kw_f3["ALIGN_LIGAND1_REF_ATOMS"] = [[14, 11, 15], [17, 14, 18], [10, 9, 11]]
-        kw_f3["ALIGN_LIGAND2_REF_ATOMS"] = [[14, 11, 15], [17, 14, 18], [10, 9, 11]]
+    # 3 variable regions
+    kw_f3 = copy.deepcopy(base_frame)
+    kw_f3["LIGAND1_VAR_ATOMS"] = [[4671, 4673], [4682, 4683], [4684, 4685, 4686]]
+    kw_f3["LIGAND2_VAR_ATOMS"] = [[4715, 4716, 4717], [4718, 4719], [4720, 4721, 4722, 4723, 4724, 4725, 4726, 4727, 4728]]
+    kw_f3["ALIGN_LIGAND1_REF_ATOMS"] = [[14, 11, 15], [17, 14, 18], [10, 9, 11]]
+    kw_f3["ALIGN_LIGAND2_REF_ATOMS"] = [[14, 11, 15], [17, 14, 18], [10, 9, 11]]
+
+    if hasattr(mm, "ParticleFrameDisplacement"):
         syst_f3 = OMMSystemRBFE("QB_A08_A07", kw_f3, pdbfile, sysfile, logger)
         syst_f3.create_system()
         ctx = mm.Context(syst_f3.system, syst_f3.integrator, mm.Platform.getPlatformByName("Reference"))
@@ -419,3 +420,57 @@ def _test_multi_var_atoms_atmforce(tmp_path):
         kw_bad_ref["ALIGN_LIGAND1_REF_ATOMS"] = [[14, 11, 15], [17, 14, 18]]
         kw_bad_ref["ALIGN_LIGAND2_REF_ATOMS"] = [[14, 11, 15], [17, 14, 18]]
         _assert_fails(lambda: OMMSystemRBFE("QB_A08_A07", kw_bad_ref, pdbfile, sysfile, logger).create_system())
+
+
+def _test_frame_displacement_unsupported_openmm(monkeypatch, caplog):
+    import copy
+    import logging
+    import pytest
+    import openmm as mm
+    from atom_openmm.ommsystem import (
+        OMMSystemRBFE,
+        openmm_supports_frame_displacements,
+        keywords_use_frame_displacements,
+    )
+    from atom_openmm.rbfe_structprep import OMMSystemRBFEnoATM
+
+    ats_dir = os.path.join(curr_dir, "QB_A08_A07_equil_sync_ats")
+    with open(os.path.join(ats_dir, "QB_A08_A07.yaml"), "r") as f:
+        base_kw = yaml.safe_load(f)
+    pdbfile = os.path.join(ats_dir, "QB_A08_A07.pdb")
+    sysfile = os.path.join(ats_dir, "QB_A08_A07_sys.xml")
+    logger = logging.getLogger("test_frame_unsupported")
+
+    # Particle-based variable displacements (has ATTACH_ATOM + REF_ATOMS) should not trigger frame mode
+    assert not keywords_use_frame_displacements(base_kw)
+
+    kw_frame = copy.deepcopy(base_kw)
+    kw_frame.pop("LIGAND1_ATTACH_ATOM", None)
+    kw_frame.pop("LIGAND2_ATTACH_ATOM", None)
+    kw_frame.pop("LIGAND1_COMMON_ATOMS", None)
+    kw_frame.pop("LIGAND2_COMMON_ATOMS", None)
+    assert keywords_use_frame_displacements(kw_frame)
+
+    # Simulate an OpenMM installation without ParticleFrameDisplacement
+    monkeypatch.delattr(mm, "ParticleFrameDisplacement", raising=False)
+    assert not openmm_supports_frame_displacements()
+
+    # OMMSystemRBFE must exit with an informative error
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="test_frame_unsupported"):
+        with pytest.raises(SystemExit) as exc_info:
+            OMMSystemRBFE("QB_A08_A07", kw_frame, pdbfile, sysfile, logger).create_system()
+    assert exc_info.value.code == 1
+    assert "ParticleFrameDisplacement" in caplog.text
+
+    # OMMSystemRBFEnoATM (used in rbfe_structprep do_mintherm) must also fail early
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="test_frame_unsupported"):
+        with pytest.raises(SystemExit) as exc_info:
+            OMMSystemRBFEnoATM("QB_A08_A07", kw_frame, pdbfile, sysfile, logger).create_system()
+    assert exc_info.value.code == 1
+    assert "ParticleFrameDisplacement" in caplog.text
+
+    # Particle-based variable displacements must still succeed when ParticleFrameDisplacement is absent
+    syst_particle = OMMSystemRBFE("QB_A08_A07", base_kw, pdbfile, sysfile, logger)
+    syst_particle.create_system()

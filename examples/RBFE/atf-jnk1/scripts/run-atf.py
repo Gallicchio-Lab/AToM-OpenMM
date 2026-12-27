@@ -13,6 +13,7 @@ from openmm import *
 from openmm.app import *
 from openmm.unit import *
 from atom_openmm.make_atm_system_from_rcpt_lig import make_system
+from atom_openmm.ommsystem import openmm_supports_frame_displacements
 from atom_openmm.rbfe_structprep import rbfe_structprep
 from atom_openmm.rbfe_production import rbfe_production
 from atom_openmm.utils.AtomUtils import (
@@ -309,6 +310,14 @@ def run_atf(options,
 
     #basename
     options['BASENAME'] = jobname
+
+    if not Path(jobname + "_0.xml").exists() and not openmm_supports_frame_displacements():
+        raise RuntimeError(
+            f"Frame-based alchemical transfer (ATF) requires OpenMM's ATMForce "
+            f"ParticleFrameDisplacement() API, which is not supported by the installed "
+            f"OpenMM ({mm.Platform.getOpenMMVersion()}). Please use a custom OpenMM build "
+            f"with ParticleFrameDisplacement support (branch atm-roto-trans)."
+        )
 
     #anchor and variable atom lists
     ref1_groups = _normalize_atom_lists(lig1_ref_atoms, 'lig1_ref_atoms')

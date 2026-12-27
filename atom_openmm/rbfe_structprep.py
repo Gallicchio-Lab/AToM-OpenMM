@@ -60,6 +60,7 @@ class OMMSystemRBFEnoATM(OMMSystemRBFE):
             self.logger.info("   %s" % self.system.getForce(i).getName())
                     
     def create_system(self):
+        self.check_frame_displacement_support()
         self.load_system()
         self.atm_utils = AtomUtils(self.system)
         self.set_ligand_atoms()

@@ -18,6 +18,35 @@ from datetime import datetime
 from atom_openmm.utils.AtomUtils import AtomUtils, separate14, is_list, is_list_of_lists
 
 
+def openmm_supports_particle_offset_displacements():
+    """Return True if the installed OpenMM API supports ATMForce ParticleOffsetDisplacement."""
+    return hasattr(mm, "ParticleOffsetDisplacement") and hasattr(mm.ATMForce, "setParticleTransformation")
+
+
+def openmm_supports_frame_displacements():
+    """Return True if the installed OpenMM API supports ATMForce ParticleFrameDisplacement."""
+    return hasattr(mm, "ParticleFrameDisplacement") and hasattr(mm.ATMForce, "setParticleTransformation")
+
+
+def keywords_use_frame_displacements(keywords):
+    """Return True if the RBFE keyword dictionary triggers frame-based variable displacements."""
+    if keywords is None:
+        return False
+    has_var_atoms = (
+        keywords.get('LIGAND1_VAR_ATOMS') is not None
+        or keywords.get('LIGAND2_VAR_ATOMS') is not None
+    )
+    has_attach_atoms = (
+        keywords.get('LIGAND1_ATTACH_ATOM') is not None
+        or keywords.get('LIGAND2_ATTACH_ATOM') is not None
+    )
+    has_ref_atoms = (
+        keywords.get('ALIGN_LIGAND1_REF_ATOMS') is not None
+        or keywords.get('ALIGN_LIGAND2_REF_ATOMS') is not None
+    )
+    return has_var_atoms and (not has_attach_atoms) and has_ref_atoms
+
+
 def _normalize_atom_lists(atom_spec, name):
     """Normalize a single list of atom indexes or a list of lists of atom indexes
     into a list of lists of ints, validating structure."""
@@ -895,6 +924,15 @@ class OMMSystemRBFE(OMMSystem):
             else:
                 self.atmforce.setParticleParameters(i, -Vec3(self.displ[0], self.displ[1], self.displ[2])/nanometer, nodispl)
 
+    def check_frame_displacement_support(self):
+        if keywords_use_frame_displacements(self.keywords) and not openmm_supports_frame_displacements():
+            self._exit(
+                f"Error: Frame-based variable displacements require OpenMM's ATMForce "
+                f"ParticleFrameDisplacement() API, which is not supported by the installed "
+                f"OpenMM ({mm.Platform.getOpenMMVersion()}). Please use an OpenMM version "
+                f"with ParticleFrameDisplacement support."
+            )
+
     def add_common_var_atoms_to_atmforce(self):
         #add atoms to atmforce using common/variable regions
         for i in range(self.topology.getNumAtoms()):
@@ -935,6 +973,12 @@ class OMMSystemRBFE(OMMSystem):
 
         if self.keywords.get('LIGAND1_ATTACH_ATOM') is not None or self.keywords.get('LIGAND2_ATTACH_ATOM') is not None:
             #particle-based variable displacements
+            if not openmm_supports_particle_offset_displacements():
+                self._exit(
+                    f"Error: Particle-based variable displacements require OpenMM's ATMForce "
+                    f"ParticleOffsetDisplacement() API, which is not supported by the installed "
+                    f"OpenMM ({mm.Platform.getOpenMMVersion()})."
+                )
             self.logger.info("Using particle-based displacements.")
             lig1_attach_in = self.keywords.get('LIGAND1_ATTACH_ATOM')
             lig2_attach_in = self.keywords.get('LIGAND2_ATTACH_ATOM')
@@ -947,15 +991,15 @@ class OMMSystemRBFE(OMMSystem):
                 f"must match the number of variable atom lists ({num_var_regions})"
             )
             for i in range(len(lig1_common_atoms)):
-                self.atmforce.setParticleTransformation(lig1_common_atoms[i], ParticleOffsetDisplacement(lig2_common_atoms[i], lig1_common_atoms[i]))
+                self.atmforce.setParticleTransformation(lig1_common_atoms[i], mm.ParticleOffsetDisplacement(lig2_common_atoms[i], lig1_common_atoms[i]))
             for i in range(len(lig2_common_atoms)):
-                self.atmforce.setParticleTransformation(lig2_common_atoms[i], ParticleOffsetDisplacement(lig1_common_atoms[i], lig2_common_atoms[i]))
+                self.atmforce.setParticleTransformation(lig2_common_atoms[i], mm.ParticleOffsetDisplacement(lig1_common_atoms[i], lig2_common_atoms[i]))
             for vl, a2, a1 in zip(lig1_var_groups, lig2_attach_atoms, lig1_attach_atoms):
                 for atom_idx in vl:
-                    self.atmforce.setParticleTransformation(atom_idx, ParticleOffsetDisplacement(a2, a1))
+                    self.atmforce.setParticleTransformation(atom_idx, mm.ParticleOffsetDisplacement(a2, a1))
             for vl, a1, a2 in zip(lig2_var_groups, lig1_attach_atoms, lig2_attach_atoms):
                 for atom_idx in vl:
-                    self.atmforce.setParticleTransformation(atom_idx, ParticleOffsetDisplacement(a1, a2))
+                    self.atmforce.setParticleTransformation(atom_idx, mm.ParticleOffsetDisplacement(a1, a2))
             if self.keywords.get('VAR_ATOMS_MASS_SCALE') is not None:
                 mass_scale = float(self.keywords.get('VAR_ATOMS_MASS_SCALE'))
                 self.logger.info(f"Scaling masses of variable and attachment atoms by a factor of {mass_scale}.")
@@ -965,6 +1009,13 @@ class OMMSystemRBFE(OMMSystem):
                     self.system.setParticleMass(atom_idx, orig_mass * mass_scale)
         elif self.keywords.get('ALIGN_LIGAND1_REF_ATOMS') is not None or self.keywords.get('ALIGN_LIGAND2_REF_ATOMS') is not None:
             #frame-based variable displacements
+            self.check_frame_displacement_support()
+            if not openmm_supports_particle_offset_displacements():
+                self._exit(
+                    f"Error: Frame-based variable displacements require OpenMM's ATMForce "
+                    f"ParticleOffsetDisplacement() API for common atoms, which is not supported "
+                    f"by the installed OpenMM ({mm.Platform.getOpenMMVersion()})."
+                )
             refatoms1_cntl = self.keywords.get('ALIGN_LIGAND1_REF_ATOMS')
             refatoms2_cntl = self.keywords.get('ALIGN_LIGAND2_REF_ATOMS')
 
@@ -990,20 +1041,20 @@ class OMMSystemRBFE(OMMSystem):
             lig1_ref_atoms = [[rl[i] + self.lig1_atoms[0] for i in range(3)] for rl in ref1_groups]
             lig2_ref_atoms = [[rl[i] + self.lig2_atoms[0] for i in range(3)] for rl in ref2_groups]
             for i in range(len(lig1_common_atoms)):
-                self.atmforce.setParticleTransformation(lig1_common_atoms[i], ParticleOffsetDisplacement(lig2_common_atoms[i], lig1_common_atoms[i]))
+                self.atmforce.setParticleTransformation(lig1_common_atoms[i], mm.ParticleOffsetDisplacement(lig2_common_atoms[i], lig1_common_atoms[i]))
             for i in range(len(lig2_common_atoms)):
-                self.atmforce.setParticleTransformation(lig2_common_atoms[i], ParticleOffsetDisplacement(lig1_common_atoms[i], lig2_common_atoms[i]))
+                self.atmforce.setParticleTransformation(lig2_common_atoms[i], mm.ParticleOffsetDisplacement(lig1_common_atoms[i], lig2_common_atoms[i]))
             for vl, rl2, rl1 in zip(lig1_var_groups, lig2_ref_atoms, lig1_ref_atoms):
                 for atom_idx in vl:
                     self.atmforce.setParticleTransformation(
                         atom_idx,
-                        ParticleFrameDisplacement(rl2[0], rl2[1], rl2[2], rl1[0], rl1[1], rl1[2]),
+                        mm.ParticleFrameDisplacement(rl2[0], rl2[1], rl2[2], rl1[0], rl1[1], rl1[2]),
                     )
             for vl, rl1, rl2 in zip(lig2_var_groups, lig1_ref_atoms, lig2_ref_atoms):
                 for atom_idx in vl:
                     self.atmforce.setParticleTransformation(
                         atom_idx,
-                        ParticleFrameDisplacement(rl1[0], rl1[1], rl1[2], rl2[0], rl2[1], rl2[2]),
+                        mm.ParticleFrameDisplacement(rl1[0], rl1[1], rl1[2], rl2[0], rl2[1], rl2[2]),
                     )
             if self.keywords.get('VAR_ATOMS_MASS_SCALE') is not None:
                 mass_scale = float(self.keywords.get('VAR_ATOMS_MASS_SCALE'))
@@ -1109,6 +1160,7 @@ class OMMSystemRBFE(OMMSystem):
 
     def create_system(self):
 
+        self.check_frame_displacement_support()
         self.load_system()
         self.atm_utils = AtomUtils(self.system)
         self.set_ligand_atoms()

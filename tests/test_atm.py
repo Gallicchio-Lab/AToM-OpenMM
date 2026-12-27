@@ -343,7 +343,6 @@ def _test_xtc_writing_every_n_cycles(tmp_path):
         assert len(time) == 1
         assert len(step) == 1
 
-
 def _test_multi_var_atoms_atmforce(tmp_path):
     import copy
     import logging
@@ -421,7 +420,6 @@ def _test_multi_var_atoms_atmforce(tmp_path):
         kw_bad_ref["ALIGN_LIGAND2_REF_ATOMS"] = [[14, 11, 15], [17, 14, 18]]
         _assert_fails(lambda: OMMSystemRBFE("QB_A08_A07", kw_bad_ref, pdbfile, sysfile, logger).create_system())
 
-
 def _test_frame_displacement_unsupported_openmm(monkeypatch, caplog):
     import copy
     import logging
@@ -474,3 +472,45 @@ def _test_frame_displacement_unsupported_openmm(monkeypatch, caplog):
     # Particle-based variable displacements must still succeed when ParticleFrameDisplacement is absent
     syst_particle = OMMSystemRBFE("QB_A08_A07", base_kw, pdbfile, sysfile, logger)
     syst_particle.create_system()
+
+def _test_structprep_preserves_caller_options(tmp_path, monkeypatch):
+    import copy
+    import atom_openmm.abfe_structprep as abfe_sp
+    import atom_openmm.rbfe_structprep as rbfe_sp
+
+    run_dir = os.path.join(tmp_path, "1STP")
+    shutil.copytree(os.path.join(curr_dir, "1STP"), run_dir)
+    with open(os.path.join(run_dir, "1STP_asyncre.yaml")) as fh:
+        base_options = yaml.safe_load(fh)
+    base_options["WORKDIR"] = run_dir
+    base_options["TIME_STEP"] = 0.004
+    base_options["POS_RESTRAINED_ATOMS"] = [0, 1, 2]
+
+    orig_cwd = os.getcwd()
+    try:
+        for mod, fn in ((rbfe_sp, rbfe_sp.rbfe_structprep), (abfe_sp, abfe_sp.abfe_structprep)):
+            seen = {}
+
+            def _record(stage):
+                def _hook(kw, logger):
+                    seen[stage] = (kw["TIME_STEP"], list(kw.get("POS_RESTRAINED_ATOMS") or []))
+                return _hook
+
+            monkeypatch.setattr(mod, "do_mintherm", _record("mintherm"))
+            monkeypatch.setattr(mod, "do_lambda_annealing", _record("anneal"))
+            monkeypatch.setattr(mod, "do_equil", _record("equil"))
+
+            caller_options = copy.deepcopy(base_options)
+            fn(config_file=None, options=caller_options)
+
+            # Structprep uses massaged 1 fs time step and full solute restraints during mintherm/anneal
+            assert seen["mintherm"][0] == 0.001
+            assert seen["anneal"][0] == 0.001
+            assert len(seen["mintherm"][1]) > 3
+            # Equilibration restores original POS_RESTRAINED_ATOMS
+            assert seen["equil"][1] == [0, 1, 2]
+            # Caller's options dict must remain completely unmodified (e.g. TIME_STEP still 4 fs)
+            assert caller_options == base_options
+    finally:
+        os.chdir(orig_cwd)
+

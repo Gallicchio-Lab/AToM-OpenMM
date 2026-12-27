@@ -4,6 +4,7 @@ from __future__ import print_function
 from __future__ import division
 import sys
 import os
+import copy
 import time
 import math
 import random
@@ -463,7 +464,7 @@ def abfe_structprep(config_file=None, options=None):
     if config_file:
         keywords = parse_config(config_file)
     elif options:
-        keywords = options
+        keywords = copy.deepcopy(options)
 
     logger = logging.getLogger("abfe_structprep")
     

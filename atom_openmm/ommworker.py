@@ -194,7 +194,9 @@ class OMMWorker(object):
     #
 
     def _openmm_worker_body(self):
-        
+        self.ommsystem.platform_name = (
+            self.platform_name if self.platform_name is not None else "Reference"
+        )
         self.ommsystem.create_system()
         self.system = self.ommsystem.system
         self.topology = self.ommsystem.topology

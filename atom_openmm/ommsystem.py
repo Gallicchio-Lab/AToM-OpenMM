@@ -16,6 +16,14 @@ from openmm.unit import *
 from datetime import datetime
 
 from atom_openmm.utils.AtomUtils import AtomUtils, separate14
+from atom_openmm.utils.cupotential import (
+    load_cupotential,
+    is_cupotential_enabled,
+    convert_nonbonded_force,
+    convert_nonbonded_force_for_atm,
+    create_langevin_middle_integrator,
+    create_monte_carlo_barostat,
+)
 
 # OpenMM's MTSLangevinIntegrator does not have a setTemperature method
 class ATMMTSLangevinIntegrator(MTSLangevinIntegrator):
@@ -26,18 +34,20 @@ class ATMMTSLangevinIntegrator(MTSLangevinIntegrator):
         return self.temperature
 
 class OMMSystem(object):
-    def __init__(self, basename, keywords, pdbtopfile, systemfile, logger):
+    def __init__(self, basename, keywords, pdbtopfile, systemfile, logger, platform_name=None):
         self.system = None
         self.topology = None
         self.positions = None
         self.boxvectors = None
         self.integrator = None
         self.barostat = None
+        self.atmforce = None
         self.keywords = keywords
         self.basename = basename
         self.logger = logger
         self.pdbtopfile = pdbtopfile
         self.systemfile = systemfile
+        self.platform_name = platform_name
         
         #parameters stored in the openmm state
         self.parameter = {}
@@ -114,6 +124,81 @@ class OMMSystem(object):
         with open(self.systemfile) as input:
             self.system = XmlSerializer.deserialize(input.read())
 
+    def _get_cupotential(self):
+        if not is_cupotential_enabled(self.keywords, self.platform_name):
+            return None
+        return load_cupotential(self.logger)
+
+    def _cupotential_options(self):
+        box_safety = self.keywords.get("CUPOTENTIAL_BOX_SAFETY_FACTOR")
+        if box_safety is not None:
+            box_safety = float(box_safety)
+        method = self.keywords.get("CUPOTENTIAL_METHOD")
+        return box_safety, method
+
+    def _cupotential_atm_options(self):
+        cap_mode = self.keywords.get("CUPOTENTIAL_ATM_CAP_MODE")
+        c_lj = self.keywords.get("CUPOTENTIAL_CAP_LJ_FACTOR")
+        if c_lj is not None:
+            c_lj = float(c_lj)
+        r_q = self.keywords.get("CUPOTENTIAL_CAP_COULOMB_RADIUS")
+        if r_q is not None:
+            r_q = float(r_q)
+        return cap_mode, c_lj, r_q
+
+    def _convert_force_for_cupotential(self, force, for_atmforce=False):
+        if not isinstance(force, (mm.NonbondedForce, mm.CustomNonbondedForce)):
+            return None
+        nv = self._get_cupotential()
+        if nv is None:
+            return None
+        box_safety, method = self._cupotential_options()
+        if for_atmforce:
+            cap_mode, c_lj, r_q = self._cupotential_atm_options()
+            return convert_nonbonded_force_for_atm(
+                force,
+                nv,
+                box_safety_factor=box_safety,
+                method=method,
+                cap_mode=cap_mode,
+                c_lj=c_lj,
+                r_q=r_q,
+                logger=self.logger,
+            )
+        return convert_nonbonded_force(
+            force,
+            nv,
+            box_safety_factor=box_safety,
+            method=method,
+            for_atmforce=False,
+            logger=self.logger,
+        )
+
+    def convert_nonbonded_forces_in_system(self):
+        nv = self._get_cupotential()
+        if nv is None:
+            return
+        box_safety, method = self._cupotential_options()
+        to_replace = []
+        for i in range(self.system.getNumForces()):
+            force = self.system.getForce(i)
+            if isinstance(force, (mm.NonbondedForce, mm.CustomNonbondedForce)):
+                converted = convert_nonbonded_force(
+                    force,
+                    nv,
+                    box_safety_factor=box_safety,
+                    method=method,
+                    for_atmforce=False,
+                    logger=self.logger,
+                )
+                if converted is not None:
+                    to_replace.append((i, force.getName(), converted))
+        for i, _, _ in reversed(to_replace):
+            self.system.removeForce(i)
+        for _, name, converted in to_replace:
+            self.logger.info("Converted Force %s to cuPotential" % name)
+            self.system.addForce(converted)
+
     def set_barostat(self,temperature,pressure,frequency):
         """
         sets the system Barostat; Currently applies the MonteCarlo Barostat
@@ -124,8 +209,17 @@ class OMMSystem(object):
         frequency : 0 - disable the barostat
 
         """
-        self.barostat = MonteCarloBarostat(pressure, temperature)
-        self.barostat.setFrequency(frequency)
+        nv = self._get_cupotential()
+        self.barostat = None
+        if nv is not None:
+            self.barostat = create_monte_carlo_barostat(
+                self.system, pressure, temperature, frequency, nv, logger=self.logger
+            )
+            if self.barostat is not None:
+                self.logger.info("Using cuPotential MonteCarloBarostat")
+        if self.barostat is None:
+            self.barostat = MonteCarloBarostat(pressure, temperature)
+            self.barostat.setFrequency(frequency)
         self.system.addForce(self.barostat)
 
     def free_force_group(self):
@@ -238,6 +332,19 @@ class OMMSystem(object):
             self.metaDforcegroup = metaD._force.getForceGroup()
         self.doMetaD = True
 
+    def _add_force_to_atmforce(self, force):
+        converted = self._convert_force_for_cupotential(force, for_atmforce=True)
+        if converted is not None:
+            self.logger.info(
+                "Converted Force %s to cuPotential and adding to ATMForce"
+                % force.getName()
+            )
+            for converted_force in converted:
+                self.atmforce.addForce(converted_force)
+        else:
+            self.logger.info("Adding Force %s to ATMForce" % force.getName())
+            self.atmforce.addForce(copy.copy(force))
+
     def add_forces_to_atmforce(self):
         import re
         nbpattern = re.compile(".*Nonbonded.*")
@@ -251,8 +358,7 @@ class OMMSystem(object):
                 force_removed = False
                 for i in range(self.system.getNumForces()):
                     if self.system.getForce(i).getForceGroup() == self.var_force_group:
-                        self.logger.info("Adding Force %s to ATMForce" % self.system.getForce(i).getName())
-                        self.atmforce.addForce(copy.copy(self.system.getForce(i)))
+                        self._add_force_to_atmforce(self.system.getForce(i))
                         self.system.removeForce(i)
                         force_removed = True
                         break
@@ -266,8 +372,7 @@ class OMMSystem(object):
                          gbpattern.match(self.system.getForce(i).getName())   or
                          harmpattern.match(self.system.getForce(i).getName()) or
                          torpattern.match(self.system.getForce(i).getName())    ):
-                        self.logger.info("Adding Force %s to ATMForce" % self.system.getForce(i).getName())
-                        self.atmforce.addForce(copy.copy(self.system.getForce(i)))
+                        self._add_force_to_atmforce(self.system.getForce(i))
                         self.system.removeForce(i)
                         force_removed = True
                         break
@@ -278,12 +383,13 @@ class OMMSystem(object):
                 force_removed = False
                 for i in range(self.system.getNumForces()):
                     if nbpattern.match(self.system.getForce(i).getName()):
-                        #separate 1-4 interactions from non-bonded force so they get evaluated
-                        #with the bonded terms
-                        self.logger.info("Adding Force %s to ATMForce" % self.system.getForce(i).getName())
-                        force14 = separate14(self.system.getForce(i))
-                        self.system.addForce(force14)
-                        self.atmforce.addForce(copy.copy(self.system.getForce(i)))
+                        force = self.system.getForce(i)
+                        if isinstance(force, mm.NonbondedForce):
+                            #separate 1-4 interactions from non-bonded force so they get evaluated
+                            #with the bonded terms
+                            force14 = separate14(force)
+                            self.system.addForce(force14)
+                        self._add_force_to_atmforce(force)
                         force_removed = True
                         self.system.removeForce(i)
                         break
@@ -294,12 +400,18 @@ class OMMSystem(object):
                         self.system.removeForce(i)
                         break
 
+        self.convert_nonbonded_forces_in_system()
+
         self.logger.info("System's Forces after adding variable Forces to ATMForce:")
         for i in range(self.system.getNumForces()):
             self.logger.info("   %s" % self.system.getForce(i).getName())
 
     def set_integrator(self, temperature, frictionCoeff, MDstepsize, defaultMDstepsize = 0.001*picosecond):
-        integrator = self.keywords.get("INTEGRATOR", "atmmts")
+        integrator = self.keywords.get("INTEGRATOR")
+        if integrator is None:
+            integrator = (
+                "LangevinMiddle" if self._get_cupotential() is not None else "atmmts"
+            )
 
         # the Drude polarizable force field requires a special integrator
         drudeForce = None
@@ -331,11 +443,30 @@ class OMMSystem(object):
             self.integrator = ATMMTSLangevinIntegrator(temperature, frictionCoeff, MDstepsize, fgroups )
             self.integrator.setConstraintTolerance(0.00001)
         elif integrator.lower() == "langevinmiddle":
-            self.integrator = LangevinMiddleIntegrator(
-                temperature, frictionCoeff, MDstepsize
-            )
+            nv = self._get_cupotential()
+            self.integrator = None
+            if nv is not None:
+                self.integrator = create_langevin_middle_integrator(
+                    self.system,
+                    temperature,
+                    frictionCoeff,
+                    MDstepsize,
+                    nv,
+                    logger=self.logger,
+                )
+                if self.integrator is not None:
+                    self.logger.info("Using cuPotential LangevinMiddleIntegrator")
+            if self.integrator is None:
+                self.integrator = LangevinMiddleIntegrator(
+                    temperature, frictionCoeff, MDstepsize
+                )
 
-            self.integrator.setIntegrationForceGroups({0, self.atmforcegroup})
+            fgroups = (
+                {0, self.metaDforcegroup, self.atmforcegroup}
+                if self.doMetaD
+                else {0, self.atmforcegroup}
+            )
+            self.integrator.setIntegrationForceGroups(fgroups)
 
             self.logger.info(f"Temperature: {self.integrator.getTemperature()}")
             self.logger.info(f"Friction: {self.integrator.getFriction()}")
@@ -365,6 +496,7 @@ class OMMSystemTRE(OMMSystem):
             if gbpattern.match(str(type(self.system.getForce(i)))):
                 self.system.getForce(i).setForceGroup(self.nonbondedforcegroup)
                 break
+        self.convert_nonbonded_forces_in_system()
         #set the multiplicity of the calculation of bonded forces so that they are evaluated at least once every 1 fs (default time-step)
         bonded_frequency = max(1, int(round(MDstepsize/defaultMDstepsize)))
         self.logger.info("Running with a %f fs time-step with bonded forces integrated %d times per time-step" % (MDstepsize/femtosecond, bonded_frequency))
@@ -391,8 +523,8 @@ class OMMSystemTRE(OMMSystem):
         self.set_integrator(temperature, self.frictionCoeff, self.MDstepsize)
 
 class OMMSystemABFE(OMMSystem):
-    def __init__(self, basename, keywords, pdbtopfile, systemfile, logger):
-        super().__init__(basename, keywords, pdbtopfile, systemfile, logger)
+    def __init__(self, basename, keywords, pdbtopfile, systemfile, logger, platform_name=None):
+        super().__init__(basename, keywords, pdbtopfile, systemfile, logger, platform_name=platform_name)
 
         self.parameter['perturbation_energy'] = 'REPertEnergy'
         self.parameter['atmintermediate'] = 'REAlchemicalIntermediate'
@@ -599,8 +731,8 @@ class OMMSystemABFE(OMMSystem):
 
 
 class OMMSystemRBFE(OMMSystem):
-    def __init__(self, basename, keywords, pdbtopfile, systemfile, logger):
-        super().__init__(basename, keywords, pdbtopfile, systemfile, logger)
+    def __init__(self, basename, keywords, pdbtopfile, systemfile, logger, platform_name=None):
+        super().__init__(basename, keywords, pdbtopfile, systemfile, logger, platform_name=platform_name)
 
         self.parameter['perturbation_energy'] = 'REPertEnergy'
         self.parameter['atmintermediate'] = 'REAlchemicalIntermediate'

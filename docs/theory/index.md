@@ -115,6 +115,84 @@ AToM computes the perturbation energy by comparing energies before and after the
 
 This is why ATM can treat ABFE and RBFE with a unified coordinate-transfer framework. Translation, swapping, and the variable-displacement workflows used by current examples are different coordinate transformations built around the same free energy machinery.
 
+## Capped Pair Potentials for cuPotential ATM
+
+As described above, ATM resolves endpoint singularities at the level of the total perturbation energy \(u = U_1 - U_0\) via the scalar soft-core function \(u_\mathrm{sc}(u)\). When running on stock OpenMM, standard uncapped pair potentials can be evaluated inside `ATMForce` directly.
+
+When NVIDIA cuPotential (`nv_openmm_plugin`) is enabled inside `ATMForce`, however, severe atomic overlaps (\(r \to 0\)) in the displaced state can produce raw \(r^{-12}\) Lennard-Jones pair energies that exceed cuPotential's internal 32-bit fixed-point direct-space accumulator range, causing integer wrap-around into large negative energies that bypass ATM's scalar soft-core. In addition, oppositely charged atoms overlapping zero-LJ sites (such as TIP3P water hydrogens with \(\varepsilon = 0\)) can produce divergent negative Coulomb energies as \(r \to 0\).
+
+To prevent both issues while preserving cuPotential's GPU acceleration and exact equilibrium energetics, AToM-OpenMM replaces the short-range pair potential inside `ATMForce` (on the cuPotential path only) with a \(C^1\)-smooth capped pair potential.
+
+### Capped Lennard-Jones Potential
+
+For a pair of atoms with Lorentz&ndash;Berthelot combining parameters \(\sigma = \frac{1}{2}(\sigma_1 + \sigma_2)\) and \(\varepsilon = \sqrt{\varepsilon_1 \varepsilon_2}\), define the join radius
+
+\[
+r_0 = \max\!\left(c_\mathrm{LJ}\,\sigma,\ 10^{-4}\ \mathrm{nm}\right),
+\qquad
+s_6 = c_\mathrm{LJ}^{-6},
+\qquad
+s_{12} = s_6^2 = c_\mathrm{LJ}^{-12},
+\]
+
+where \(c_\mathrm{LJ} \in (0, 1)\) is controlled by `CUPOTENTIAL_CAP_LJ_FACTOR` (default \(0.63\)). The capped 12&ndash;6 Lennard-Jones pair energy is
+
+\[
+u_\mathrm{LJ}^\mathrm{cap}(r) =
+\begin{cases}
+4\varepsilon \left[\left(\dfrac{\sigma}{r}\right)^{12} - \left(\dfrac{\sigma}{r}\right)^6\right], & r \ge r_0, \\[12pt]
+4\varepsilon(s_{12} - s_6) + 12\varepsilon(2s_{12} - s_6)\left[1 - \left(\dfrac{r}{r_0}\right)^2\right], & r < r_0.
+\end{cases}
+\]
+
+At the join radius \(r = r_0\), both the energy and its radial derivative match the standard 12&ndash;6 potential continuously (\(C^1\) smooth):
+
+\[
+u_\mathrm{LJ}^\mathrm{cap}(r_0) = 4\varepsilon(s_{12} - s_6),
+\qquad
+\left.\frac{\mathrm{d}u_\mathrm{LJ}^\mathrm{cap}}{\mathrm{d}r}\right|_{r=r_0} = -\frac{24\varepsilon(2s_{12} - s_6)}{r_0}.
+\]
+
+Inside the core (\(r < r_0\)), the energy rises smoothly to a finite maximum \(u_\mathrm{LJ}^\mathrm{cap}(0) = 4\varepsilon(7s_{12} - 4s_6)\), and the radial force decreases linearly to zero as \(r \to 0\):
+
+\[
+F_\mathrm{LJ}^\mathrm{cap}(r) = -\frac{\mathrm{d}u_\mathrm{LJ}^\mathrm{cap}}{\mathrm{d}r} = \frac{24\varepsilon(2s_{12} - s_6)}{r_0^2}\, r
+\qquad (r < r_0).
+\]
+
+When the source `NonbondedForce` enables OpenMM's quintic switching function on \([r_\mathrm{sw}, r_c)\), the same switching factor \(S(r) = 1 - 6x^5 + 15x^4 - 10x^3\) with \(x = (r - r_\mathrm{sw}) / (r_c - r_\mathrm{sw})\) multiplies \(u_\mathrm{LJ}^\mathrm{cap}(r)\) for \(r \in [r_\mathrm{sw}, r_c)\). Long-range dispersion corrections (when enabled) are evaluated from the standard un-capped \(r \ge r_c\) tail.
+
+### Capped Coulomb Potential
+
+When `CUPOTENTIAL_ATM_CAP_MODE` is `"both"` (the default), the full unsplit Coulomb interaction is capped below the join radius \(r_q\) (`CUPOTENTIAL_CAP_COULOMB_RADIUS`, default \(0.08\ \mathrm{nm}\)) by the electrostatic potential of a uniformly charged sphere of radius \(r_q\):
+
+\[
+u_\mathrm{Coul}^\mathrm{cap}(r) =
+\begin{cases}
+k_e \dfrac{q_1 q_2}{r}, & r \ge r_q, \\[12pt]
+k_e \dfrac{q_1 q_2}{r_q}\left[\dfrac{3}{2} - \dfrac{1}{2}\left(\dfrac{r}{r_q}\right)^2\right], & r < r_q,
+\end{cases}
+\]
+
+where \(k_e = \frac{1}{4\pi\varepsilon_0} = 138.93545764498\ \mathrm{kJ\cdot nm\cdot mol^{-1}\cdot e^{-2}}\). At \(r = r_q\), both the energy and its radial derivative match \(k_e q_1 q_2 / r\) identically:
+
+\[
+u_\mathrm{Coul}^\mathrm{cap}(r_q) = k_e \frac{q_1 q_2}{r_q},
+\qquad
+\left.\frac{\mathrm{d}u_\mathrm{Coul}^\mathrm{cap}}{\mathrm{d}r}\right|_{r=r_q} = -k_e \frac{q_1 q_2}{r_q^2}.
+\]
+
+At \(r \to 0\), the energy approaches the finite limit \(\frac{3}{2} k_e q_1 q_2 / r_q\) and the radial force \(F_\mathrm{Coul}^\mathrm{cap}(r) = k_e q_1 q_2 r / r_q^3\) vanishes smoothly.
+
+In cuPotential's custom lattice-sum mode (`LatticeSumInteraction` with `Prolate` or `Ewald`/`PME` splitting), cuPotential takes the full unsplit pair potential \(u_\mathrm{Coul}^\mathrm{cap}(r) + S(r)\,u_\mathrm{LJ}^\mathrm{cap}(r)\) and automatically subtracts the smooth, finite reciprocal-space complement \(u_\mathrm{LR}(r)\) in direct space while evaluating the long-range periodic sum on the reciprocal mesh. Because \(u_\mathrm{LR}(r)\) is finite at \(r = 0\), the direct-space interaction remains bounded everywhere.
+
+### Effect on Physical States
+
+With the default parameters \(c_\mathrm{LJ} = 0.63\) and \(r_q = 0.08\ \mathrm{nm}\):
+
+- For a typical heavy-atom diameter \(\sigma = 0.33\ \mathrm{nm}\), the LJ core begins at \(r_0 \approx 0.21\ \mathrm{nm}\), where the un-capped LJ repulsion already exceeds \(50\ \mathrm{kJ/mol}\) (\(\sim 20\,k_\mathrm{B}T\) at \(300\ \mathrm{K}\)) and rises to \(\sim 3 \times 10^3\ \mathrm{kJ/mol}\) at \(r = 0\) (well above `UBCORE` yet orders of magnitude below cuPotential's 32-bit overflow limit).
+- Equilibrium thermal configurations at the physical endpoints (\(\lambda = 0, 1\)) and relaxed intermediate states do not sample \(r < r_0\) or \(r < r_q\), so their energies and forces match the un-capped Hamiltonian to within the PME/Prolate mesh tolerance.
+
 ## Practical Connections
 
 The theory maps directly onto the workflow keywords:
@@ -126,6 +204,7 @@ The theory maps directly onto the workflow keywords:
 | Soft-core perturbation energy | `UMAX`, `ACORE`, `UBCORE` |
 | Coordinate transfer | `DISPLACEMENT`, `LIGOFFSET`, ligand atom selections |
 | Binding-site frame and restraints | `RCPT_CM_ATOMS`, `RCPT_FRAME_ATOMS_*`, `CM_KF`, `CM_TOL` |
+| cuPotential acceleration and capped pair potentials | `USE_CUPOTENTIAL`, `CUPOTENTIAL_METHOD`, `CUPOTENTIAL_BOX_SAFETY_FACTOR`, `CUPOTENTIAL_ATM_CAP_MODE`, `CUPOTENTIAL_CAP_LJ_FACTOR`, `CUPOTENTIAL_CAP_COULOMB_RADIUS` |
 
 For the workflow-level meaning of these keywords, see [Configuration Files](../user-guide/configuration.md).
 

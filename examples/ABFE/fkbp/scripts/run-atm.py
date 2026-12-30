@@ -124,21 +124,19 @@ def rbfe_prepare_args(options):
 
 
 def rbfe_production_data(options):
+    from atom_openmm.out_to_csv import find_replica_datafiles
+
     rundir = options['WORKDIR']
     jobname = options['BASENAME']
-    nstates = len(options['LAMBDAS'])
-    datafiles = [
-        os.path.join(rundir, f"r{i}", f"{jobname}.out") for i in range(nstates)
-    ]
+    try:
+        datafiles = find_replica_datafiles(rundir, jobname)
+    except FileNotFoundError:
+        return None
     line_counts = {}
     for file_path in datafiles:
         try:
-            count = 0
-            with pd.read_csv(file_path, chunksize=10000, header=None, sep=None, engine='python') as reader:
-                for chunk in reader:
-                    count += len(chunk)
-            line_counts[file_path] = count
-        except:
+            line_counts[file_path] = len(pd.read_csv(file_path))
+        except Exception:
             pass
     if line_counts:
         min_file = min(line_counts, key=line_counts.get)

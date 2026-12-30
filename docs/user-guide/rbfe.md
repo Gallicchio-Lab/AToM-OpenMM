@@ -99,7 +99,7 @@ Inside each `complexes/<jobname>/` directory, the main outputs are:
 | `<jobname>.yaml` | Final merged options for this pair. |
 | `<jobname>.pdb`, `<jobname>_sys.xml` | Prepared dual-topology or paired system. |
 | `<jobname>_0.xml`, `<jobname>_0.pdb` | Prepared state used to start production. |
-| `r*/<jobname>.out` | Perturbation-energy samples from each replica. |
+| `r*/<jobname>.csv` | Perturbation-energy samples and timestamps (`mdsteps`, `time`, `stateid`, ...) from each replica. |
 | `<jobname>.log` | Runtime log and final relative free-energy estimate. |
 | `<jobname>.png` | UWHAM quality-control plot when requested. |
 | `vmd.in` | VMD helper file generated from the template when available. |

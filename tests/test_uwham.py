@@ -1,15 +1,19 @@
 import os
+import shutil
 
 curr_dir = os.path.dirname(os.path.abspath(__file__))
 
 
 def _test_uwham_analysis(tmp_path):
+    from atom_openmm.out_to_csv import convert_rundir_out_to_csv
     from atom_openmm.uwham import calculate_uwham_from_rundir
 
     dg_tol = 2.e-3 #kcal/mol
 
     #replicate 1
-    run_dir = os.path.join(curr_dir, "TYK2_A02_A09", "TYK2_A02_A09_r0_1")
+    run_dir = os.path.join(tmp_path, "TYK2_A02_A09_r0_1")
+    shutil.copytree(os.path.join(curr_dir, "TYK2_A02_A09", "TYK2_A02_A09_r0_1"), run_dir)
+    convert_rundir_out_to_csv(run_dir, remove_out=True)
     ddG, ddG_std, uwham_data = calculate_uwham_from_rundir(
         run_dir, "QB_A02_A09", mintimeid = 70)
     dgbind1 = uwham_data['dg_leg1']
@@ -28,7 +32,9 @@ def _test_uwham_analysis(tmp_path):
     assert abs(dgbind2 - expected_dgbind2) < dg_tol
 
     #replicate 2
-    run_dir = os.path.join(curr_dir, "TYK2_A02_A09", "TYK2_A02_A09_r0_2")
+    run_dir = os.path.join(tmp_path, "TYK2_A02_A09_r0_2")
+    shutil.copytree(os.path.join(curr_dir, "TYK2_A02_A09", "TYK2_A02_A09_r0_2"), run_dir)
+    convert_rundir_out_to_csv(run_dir, remove_out=True)
     ddG, ddG_std, uwham_data = calculate_uwham_from_rundir(
         run_dir, "QB_A02_A09", mintimeid = 70 )
     dgbind1 = uwham_data['dg_leg1']
@@ -47,7 +53,9 @@ def _test_uwham_analysis(tmp_path):
     assert abs(dgbind2 - expected_dgbind2) < dg_tol
 
     #replicate 3
-    run_dir = os.path.join(curr_dir, "TYK2_A02_A09", "TYK2_A02_A09_r0_3")
+    run_dir = os.path.join(tmp_path, "TYK2_A02_A09_r0_3")
+    shutil.copytree(os.path.join(curr_dir, "TYK2_A02_A09", "TYK2_A02_A09_r0_3"), run_dir)
+    convert_rundir_out_to_csv(run_dir, remove_out=True)
     ddG, ddG_std, uwham_data = calculate_uwham_from_rundir(
         run_dir, "QB_A02_A09" )
     dgbind1 = uwham_data['dg_leg1']

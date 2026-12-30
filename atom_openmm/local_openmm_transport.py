@@ -244,7 +244,7 @@ class LocalOpenMMTransport(Transport):
             mdsteps = donereplica[1]
             ntrj = donereplica[2]
             if mdsteps % ntrj == 0:
-                ommreplica.save_xtc()
+                ommreplica.save_xtc(mdsteps=mdsteps)
         self.done_replicas = []
 
     def isDone(self,replica,cycle):

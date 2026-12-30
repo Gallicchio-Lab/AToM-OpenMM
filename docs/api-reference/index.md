@@ -16,6 +16,8 @@ For workflow-level background, start with the [User Guide](../user-guide/index.m
 | [`make_atm_system_from_rcpt_lig`](#make_atm_system_from_rcpt_lig) | Build and solvate a system from separate receptor and ligand files. | Receptor file, ligand file(s), displacement. | OpenMM System XML and topology PDB. |
 | [`make_atm_system_from_amber`](#make_atm_system_from_amber) | Convert Amber topology/coordinates to OpenMM files. | Amber `prmtop` and `inpcrd`. | OpenMM System XML and topology PDB. |
 | [`uwham`](#uwham) | Computes free energy estimates from production output. | Production run directory and job basename. | Free energy estimate, optional CSV files and plot. |
+| [`atm_out_to_csv`](#atm_out_to_csv) | Converts legacy whitespace-separated `.out` files to `.csv` with headers. | Run directory or single `.out` file. | `r*/<jobname>.csv` files with headers. |
+| [`atm_sort_by_state`](#atm_sort_by_state) | Reorganizes replica `.csv` and `.xtc` data by `stateid`, ordered by timestamp. | Run directory with `r*/<jobname>.{csv,xtc}`. | `s0/`, `s1/`, ... folders with timestamp-sorted `.csv` and `.xtc`. |
 
 ## `abfe_structprep`
 
@@ -108,8 +110,8 @@ abfe_production system.yaml
 | Output | Meaning |
 | --- | --- |
 | `r0/`, `r1/`, ... | Replica directories. |
-| `r*/<BASENAME>.out` | Perturbation-energy and state data used for analysis. |
-| `r*/<BASENAME>.xtc` | Replica trajectory files. |
+| `r*/<BASENAME>.csv` | Perturbation-energy, state, and timestamp (`mdsteps`, `time`) data used for analysis. |
+| `r*/<BASENAME>.xtc` | Replica trajectory files (storing true `step = mdsteps` and `time` in ps for frame pairing). |
 | `r*/<BASENAME>_ckpt.xml` | Replica checkpoints. |
 | `<BASENAME>_stat.txt` | Replica-exchange status/statistics file. |
 
@@ -140,8 +142,8 @@ rbfe_production system.yaml
 | Output | Meaning |
 | --- | --- |
 | `r0/`, `r1/`, ... | Replica directories. |
-| `r*/<BASENAME>.out` | Perturbation-energy and state data for both RBFE legs. |
-| `r*/<BASENAME>.xtc` | Replica trajectory files. |
+| `r*/<BASENAME>.csv` | Perturbation-energy, state, and timestamp (`mdsteps`, `time`) data for both RBFE legs. |
+| `r*/<BASENAME>.xtc` | Replica trajectory files (storing true `step = mdsteps` and `time` in ps for frame pairing). |
 | `r*/<BASENAME>_ckpt.xml` | Replica checkpoints. |
 | `<BASENAME>_stat.txt` | Replica-exchange status/statistics file. |
 
@@ -293,17 +295,19 @@ Runs UWHAM analysis on completed AToM-OpenMM production data. It reads replica o
 
 **Usage**
 
+From inside the run directory (auto-detects `<jobname>` from `r0/<jobname>.csv` and saves `<jobname>_qc.png`):
+
 ```bash
-uwham --jobname system
+uwham
 ```
 
 From outside the run directory:
 
 ```bash
-uwham --jobname system --rundir /path/to/system
+uwham --rundir /path/to/system
 ```
 
-With explicit sample range and output files:
+With explicit jobname, sample range, and output files:
 
 ```bash
 uwham \
@@ -318,18 +322,19 @@ uwham \
 
 | <span style="display: inline-block; min-width: 10rem;">Argument</span> | Required | Meaning |
 | --- | --- | --- |
-| `--jobname` | Yes | Basename of the production run. |
+| `--jobname` | No | Basename of the production run (auto-detected from `r0/<jobname>.csv` if omitted). |
 | `--rundir` | No | Directory containing the replica folders; defaults to the current directory. |
 | `--mintimeid` | No | Only process samples after this time/sample ID. If omitted, the command discards the first third of samples. |
 | `--maxtimeid` | No | Only process samples before this time/sample ID. |
 | `--leg1DataCSVoutFile` | No | Write processed leg 1 samples and WHAM weights to CSV. |
 | `--leg2DataCSVoutFile` | No | Write processed leg 2 samples and WHAM weights to CSV. |
-| `--plotOutFile` | No | Write a PNG quality-assessment plot. |
+| `--plotOutFile` | No | Write the PNG quality-assessment plot to this path (defaults to `<rundir>/<jobname>_qc.png`). |
+| `--no-qc-plot` | No | Skip generating the quality-assessment plot. |
 
 **Expected inputs**
 
 - Replica folders such as `r0/`, `r1/`, and so on.
-- Production output files named `r*/<jobname>.out`.
+- Production output files named `r*/<jobname>.csv` (use `atm_out_to_csv` to convert legacy `r*/<jobname>.out` files first).
 
 **Output**
 
@@ -340,3 +345,69 @@ system: DG = ... +/- ... DG(leg1) = ... DG(leg2) = ... kcal/mol, n_samples: ...
 ```
 
 For ABFE-style workflows, helper scripts may label the final binding free energy as `DGb`. For RBFE-style workflows, helper scripts may label the relative binding free energy as `DDGb`.
+
+## `atm_out_to_csv`
+
+Converts legacy whitespace-separated AToM-OpenMM replica `.out` files into `.csv` files with column headers (`mdsteps`, `time`, `stateid`, ...).
+
+**Usage**
+
+Convert all `r*/<jobname>.out` files in a run directory:
+
+```bash
+atm_out_to_csv /path/to/system
+```
+
+Convert with explicit timing overrides or overwrite existing `.csv` files:
+
+```bash
+atm_out_to_csv /path/to/system --jobname system --prnt-frequency 20000 --time-step 0.004 --overwrite
+```
+
+Convert a single `.out` file:
+
+```bash
+atm_out_to_csv r0/system.out --output r0/system.csv
+```
+
+**Arguments**
+
+| <span style="display: inline-block; min-width: 10rem;">Argument</span> | Required | Meaning |
+| --- | --- | --- |
+| `path` | No | Run directory (containing `r0`, `r1`, ...) or single `.out` file; defaults to `.`. |
+| `--jobname` | No | Job basename when converting a run directory (auto-detected from `r0/*.out` if omitted). |
+| `--config` | No | Optional YAML/JSON/CNTL configuration file used to read `PRNT_FREQUENCY` and `TIME_STEP`. |
+| `--output` | No | Output `.csv` path (single-file mode only). |
+| `--prnt-frequency` | No | Override `PRNT_FREQUENCY` (MD steps per sample) for computing `mdsteps` and `time`. |
+| `--time-step` | No | Override `TIME_STEP` (in ps) for computing `time`. |
+| `--overwrite` | No | Overwrite existing `.csv` files. |
+| `--remove-out` | No | Delete original `.out` files after successful conversion. |
+
+## `atm_sort_by_state`
+
+Reorganizes AToM-OpenMM replica directories (`r0/`, `r1/`, ...) into state-sorted directories (`s0/`, `s1/`, ...) where each state's `.csv` rows and `.xtc` frames are paired by exact `mdsteps` and ordered by timestamp (`time`, `mdsteps`, `replicaid`).
+
+**Usage**
+
+Sort all replicas in a run directory in place (creates `s0/`, `s1/`, ... alongside `r0/`, `r1/`, ...):
+
+```bash
+atm_sort_by_state /path/to/system
+```
+
+Extract only specific states (e.g., bound, intermediate, unbound) or overwrite existing `s*` outputs:
+
+```bash
+atm_sort_by_state /path/to/system --states 0 10 21 --overwrite
+```
+
+**Arguments**
+
+| <span style="display: inline-block; min-width: 10rem;">Argument</span> | Required | Meaning |
+| --- | --- | --- |
+| `rundir` | No | Simulation run directory containing `r0`, `r1`, ...; defaults to `.`. |
+| `--jobname` | No | Job basename (auto-detected from `r0/*.csv` if omitted). |
+| `--outdir` | No | Output directory where `s0`, `s1`, ... are created (defaults to `rundir`). |
+| `--states` | No | Space-separated list of integer state IDs to extract (defaults to all observed states). |
+| `--skip-xtc` | No | Only sort `.csv` files and skip writing `.xtc` trajectories. |
+| `--overwrite` | No | Overwrite existing `s*/<jobname>.csv` and `s*/<jobname>.xtc` files. |

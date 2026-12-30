@@ -239,7 +239,10 @@ def _test_sync_production_ats(tmp_path):
 
 def _test_sync_production_incremental(tmp_path):
     from atom_openmm.rbfe_production import rbfe_production
+    from atom_openmm.out_to_csv import ATM_CSV_COLUMNS
     from openmm.app.internal.xtc_utils import read_xtc
+    import numpy as np
+    import pandas as pd
     import yaml
 
     run_dir = os.path.join(tmp_path, "QB_A08_A07_equil_sync")
@@ -255,11 +258,18 @@ def _test_sync_production_incremental(tmp_path):
     rbfe_production(configfile)
     for i in range(4):
         xtcf = os.path.join(run_dir, f"r{i}", "QB_A08_A07.xtc")
+        csvf = os.path.join(run_dir, f"r{i}", "QB_A08_A07.csv")
+        assert os.path.isfile(csvf)
+        df = pd.read_csv(csvf)
+        assert tuple(df.columns) == ATM_CSV_COLUMNS
+        assert df["mdsteps"].tolist() == [10]
         coords_read, box_read, time, step = read_xtc(xtcf.encode("utf-8"))
         assert coords_read.shape == (46380, 3, 1)
         assert box_read.shape == (3, 3, 1)
         assert len(time) == 1
         assert len(step) == 1
+        assert step.tolist() == [10]
+        assert np.allclose(time, df["time"].to_numpy(), atol=1e-5)
 
     startsampl_file = os.path.join(run_dir, "starting_sample")
     with open(startsampl_file, "r") as f:
@@ -277,11 +287,16 @@ def _test_sync_production_incremental(tmp_path):
     rbfe_production(configfile)
     for i in range(4):
         xtcf = os.path.join(run_dir, f"r{i}", "QB_A08_A07.xtc")
+        csvf = os.path.join(run_dir, f"r{i}", "QB_A08_A07.csv")
+        df = pd.read_csv(csvf)
+        assert df["mdsteps"].tolist() == [10, 20]
         coords_read, box_read, time, step = read_xtc(xtcf.encode("utf-8"))
         assert coords_read.shape == (46380, 3, 2)
         assert box_read.shape == (3, 3, 2)
         assert len(time) == 2
         assert len(step) == 2
+        assert step.tolist() == [10, 20]
+        assert np.allclose(time, df["time"].to_numpy(), atol=1e-5)
 
     with open(startsampl_file, "r") as f:
         starting_sample = int(f.read().strip())
@@ -301,11 +316,16 @@ def _test_sync_production_incremental(tmp_path):
     rbfe_production(configfile)
     for i in range(4):
         xtcf = os.path.join(run_dir, f"r{i}", "QB_A08_A07.xtc")
+        csvf = os.path.join(run_dir, f"r{i}", "QB_A08_A07.csv")
+        df = pd.read_csv(csvf)
+        assert df["mdsteps"].tolist() == [10, 20, 30, 40]
         coords_read, box_read, time, step = read_xtc(xtcf.encode("utf-8"))
         assert coords_read.shape == (46380, 3, 4)
         assert box_read.shape == (3, 3, 4)
         assert len(time) == 4
         assert len(step) == 4
+        assert step.tolist() == [10, 20, 30, 40]
+        assert np.allclose(time, df["time"].to_numpy(), atol=1e-5)
 
     with open(startsampl_file, "r") as f:
         starting_sample = int(f.read().strip())
@@ -320,6 +340,8 @@ def _test_sync_production_incremental(tmp_path):
 def _test_xtc_writing_every_n_cycles(tmp_path):
     from atom_openmm.rbfe_production import rbfe_production
     from openmm.app.internal.xtc_utils import read_xtc
+    import numpy as np
+    import pandas as pd
     import yaml
 
     run_dir = os.path.join(tmp_path, "QB_A08_A07_equil_sync")
@@ -337,11 +359,18 @@ def _test_xtc_writing_every_n_cycles(tmp_path):
     rbfe_production(configfile)
     for i in range(4):
         xtcf = os.path.join(run_dir, f"r{i}", "QB_A08_A07.xtc")
+        csvf = os.path.join(run_dir, f"r{i}", "QB_A08_A07.csv")
+        df = pd.read_csv(csvf)
+        assert df["mdsteps"].tolist() == [10, 20, 30]
         coords_read, box_read, time, step = read_xtc(xtcf.encode("utf-8"))
         assert coords_read.shape == (46380, 3, 1)
         assert box_read.shape == (3, 3, 1)
         assert len(time) == 1
         assert len(step) == 1
+        assert step.tolist() == [20]
+        matched = df.loc[df["mdsteps"] == step[0]]
+        assert len(matched) == 1
+        assert np.allclose(time[0], matched["time"].iloc[0], atol=1e-5)
 
 
 def _test_structprep_preserves_caller_options(tmp_path, monkeypatch):

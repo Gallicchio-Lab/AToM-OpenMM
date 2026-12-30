@@ -9,6 +9,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
 
+from atom_openmm.out_to_csv import find_replica_datafiles, infer_jobname_from_csv_rundir
+
 def _insert(x, d, x0=0):
     """Insert a value x0 at d-th position of x"""
     if d == 0:
@@ -582,70 +584,23 @@ def create_quality_assessment_plot(df1, df2, data=None):
         
 def calculate_uwham_from_rundir(
     rundir,
-    jobname,
+    jobname=None,
     mintimeid=None,
     maxtimeid=None,
 ):
+    if jobname is None:
+        jobname = infer_jobname_from_csv_rundir(rundir)
 
-    #count number of replicas = number of states looking for folders named r0, r1, etc.
-    pattern = os.path.join(rundir, 'r[0-9]*')
-    matches = glob.glob(pattern)
-    directories = [d for d in matches if os.path.isdir(d)]
-    nstates = len(directories)
-
-    #measure the width of the data
-    with open(f'{directories[0]}/{jobname}.out', 'r') as f:
-        first_line = f.readline()
-        ncolumns = len(first_line.split())
-
-    # 11 columns = standard softplus
-    # 13 columns = 3-linear softplus
-    assert ncolumns == 11 or ncolumns == 13, f"Invalid number of columns in data file: {ncolumns}"
-        
-    if ncolumns == 11: #softplus
-        # Define column names
-        columns = [
-            "stateid",
-            "temperature",
-            "direction",
-            "lambda1",
-            "lambda2",
-            "alpha",
-            "u0",
-            "w0",
-            "potE",
-            "pertE",
-            "biasE",
-        ]
-    else:
-        columns = [
-            "stateid",
-            "temperature",
-            "direction",
-            "lambda1",
-            "lambda2",
-            "lambda3",
-            "alpha",
-            "u0",
-            "u1",
-            "w0",
-            "potE",
-            "pertE",
-            "biasE",
-        ]
-        
-    # Create list of data files
-    datafiles = [
-        os.path.join(rundir, f"r{i}", f"{jobname}.out") for i in range(nstates)
-    ]
+    # Locate replica .csv output files
+    datafiles = find_replica_datafiles(rundir, jobname)
+    nstates = len(datafiles)
 
     # Read and combine all data files
     dfs = []
     for i, file in enumerate(datafiles):
-        # Read data file
-        df = pd.read_csv(file, sep=r"\s+", header=None, names=columns, index_col=False)
+        df = pd.read_csv(file)
         df["replicaid"] = i
-        # Add timeid column
+        # Add 1-based sample index per replica
         df["timeid"] = np.arange(1, len(df) + 1)
         dfs.append(df)
 
@@ -723,13 +678,11 @@ def calculate_uwham_from_rundir(
 def main():
     parser = argparse.ArgumentParser()
 
-    # required input
-    parser.add_argument('--jobname', type=str,
-                        help='The basename of the job to analyze.', required = True)
-
     # optional input
+    parser.add_argument('--jobname', type=str, default=None,
+                        help='The basename of the job to analyze (auto-detected from r0/<jobname>.csv if omitted).')
     parser.add_argument('--rundir', type=str,
-                        help='Processes the data files in the specified directory')
+                        help='Processes the data files in the specified directory (default: current directory).')
     parser.add_argument('--mintimeid', type=int,
                         help='Process only data obtained after this time id')
     parser.add_argument('--maxtimeid', type=int,
@@ -738,23 +691,26 @@ def main():
                         help='Saves the samples for leg1 that were processed in a CSV file, includes the WHAM weights')
     parser.add_argument('--leg2DataCSVoutFile', type=str,
                         help='Saves the samples for leg2 that were processed in a CSV file, includes the WHAM weights')
-    parser.add_argument('--plotOutFile', type=str,
-                        help='A png file where to save the plot for simulation quality assessment')
+    parser.add_argument('--plotOutFile', type=str, default=None,
+                        help='PNG file where to save the quality-assessment plot (default: <jobname>_qc.png in rundir).')
+    parser.add_argument('--no-qc-plot', action='store_true',
+                        help='Disable saving the quality-assessment plot.')
     args = vars(parser.parse_args())
 
-    jobname = args['jobname']
-    
     if args['rundir']:
         rundir = args['rundir']
     else:
-        rundir = os.environ.get('PWD')
+        rundir = os.getcwd()
+
+    jobname = args['jobname']
+    if jobname is None:
+        jobname = infer_jobname_from_csv_rundir(rundir)
 
     discard = None
-    if not args['mintimeid']:
-        #guess the amount do discard as 1/3 of the data
-        outfile0 = os.path.join(rundir, f"r0", f"{jobname}.out")
-        with open(outfile0, 'r') as f:
-            count = len(f.readlines())
+    if args['mintimeid'] is None:
+        # guess the amount to discard as 1/3 of the data
+        datafiles = find_replica_datafiles(rundir, jobname)
+        count = len(pd.read_csv(datafiles[0]))
         discard = int(count / 3)
     else:
         discard = args['mintimeid']
@@ -770,15 +726,19 @@ def main():
         df1.to_csv(args['leg1DataCSVoutFile'], index=False)
 
     df2 = uwham_data['df_leg2']
-    N = len(uwham_data['uwham_out_leg1']['W'][:,0])
+    N = len(uwham_data['uwham_out_leg2']['W'][:,0])
     df2['W'] = uwham_data['uwham_out_leg2']['W'][:,0]/float(N)
     if args['leg2DataCSVoutFile']:
         df2.to_csv(args['leg2DataCSVoutFile'], index=False)
 
-    #produces a plot for simulation quality assessment
-    if args['plotOutFile']:
+    # produces a plot for simulation quality assessment unless --no-qc-plot is set
+    if not args['no_qc_plot']:
+        plot_file = args['plotOutFile']
+        if plot_file is None:
+            plot_file = os.path.join(rundir, f"{jobname}_qc.png")
         fig = create_quality_assessment_plot(df1, df2, uwham_data['data_all'])
-        fig.savefig(args['plotOutFile'])
+        fig.savefig(plot_file)
+        plt.close(fig)
 
     dg1 = uwham_data['dg_leg1']
     dg1_stderr = uwham_data['dg_stderr_leg1']
